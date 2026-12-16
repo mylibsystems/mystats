@@ -1,3 +1,9 @@
+## v0.4.0 (2026-12-16)
+
+### Feat
+
+- Bluetooth as a device, shown while its radio is on, with the devices it knows, which are connected and their batteries
+
 ## v0.3.0 (2026-12-16)
 
 ### Feat

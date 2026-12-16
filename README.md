@@ -1,7 +1,7 @@
 # MyStats
 
 Every device of the computer on the Xfce panel, live: processor, graphics, memory, disks, networks,
-battery and sensors. Each device is its own small item (a number, a chart, bars, two speeds) and a
+Bluetooth, battery and sensors. Each device is its own small item (a number, a chart, bars, two speeds) and a
 click opens a popup with its details. It is what [Stats](https://github.com/exelban/stats) is on
 macOS, made for Xubuntu.
 
@@ -33,7 +33,8 @@ macOS, made for Xubuntu.
   | Memory | usage chart; applications, cache, free; swap; compressed memory (zram); largest processes |
   | Disks | read and write chart and speeds, how busy, temperature, totals since start, SMART health (status, bad sectors, hours powered on, last self-test), every mounted volume with its space |
   | Networks | download and upload chart and speeds, link speed, Wi-Fi network, signal and band, IPv4, IPv6, MAC, totals; the VPN running over it |
-  | Battery | level, state, time left, power draw, charge, health, cycles, voltage; batteries of mice, keyboards, phones |
+  | Bluetooth | radio on or off, the devices it knows, which are connected, their batteries |
+| Battery | level, state, time left, power draw, charge, health, cycles, voltage; batteries of mice, keyboards, phones |
   | Sensors | every temperature and fan the kernel offers, coloured by how hot |
 
 - **Fits the panel.** The strip never takes more than a share of the screen (35% unless you say
@@ -89,10 +90,11 @@ whenever it changes. `mystats --defaults` prints every key with its default.
 | `general` | `interval_s` (2), `history` (points in a chart, 60), `theme` (auto, dark, light), `popup` (device, kind, combined), `order` (the kinds from left to right), `font`, `byte_base` (1024, 1000) |
 | `panel` | `max_width_percent` (35), `spacing_px`, `chart_width_px`, `bar_width_px`, `label_size_percent`, `value_size_percent` |
 | `popup` | `card_width_px` (300), `chart_height_px`, `top_processes` (5) |
-| `cpu`, `gpu`, `memory`, `disk`, `network`, `battery`, `sensors` | `enabled`, `widgets` (in the order drawn: `icon`, `label`, `mini`, `line_chart`, `bar_chart`, `pie_chart`, `speed`, `battery`) |
+| `cpu`, `gpu`, `memory`, `disk`, `network`, `bluetooth`, `battery`, `sensors` | `enabled`, `widgets` (in the order drawn: `icon`, `label`, `mini`, `line_chart`, `bar_chart`, `pie_chart`, `speed`, `battery`) |
 | `gpu` | `show_asleep` (false: a powered-down card is not shown) |
 | `disk` | `ignore` (name prefixes never shown), `mounts_every_s`, `temperature_every_s`, `smart` (true), `smart_every_s` |
 | `network` | `show_inactive` (false: no link, not shown), `show_software` (false: a VPN is not an item of its own), `ignore`, `unit` (bytes, bits) |
+| `bluetooth` | `show_off` (false: a radio that is switched off is not shown) |
 | `battery` | `show_percent`, `every_s` |
 | `sensors` | `sensor` (the one on the panel: `cpu`, `hottest`, `average`, or a sensor's name), `every_s`, `rescan_s` |
 | `devices` | `hidden` (devices switched off for good, like `disk:sdb;network:tun0`) |
@@ -106,6 +108,7 @@ whenever it changes. `mystats --defaults` prints every key with its default.
 | Model | `src/model.h` | every device and its history; knows nothing of GTK |
 | Collector | `src/collect.c` | fills the model from `/proc` and `/sys` |
 | Disk health | `src/smart.c` | SMART, asked from the system's disk service (UDisks2) over D-Bus |
+| Bluetooth | `src/bluez.c` | the known and connected devices, asked from BlueZ over D-Bus |
 | Settings | `src/config.c` | the one list of settings and defaults; reads the ini file |
 | Drawing | `src/draw.c` | the panel strip and the popup cards, cairo and pango only |
 | Plugin | `src/plugin.c` | the Xfce panel plugin: one strip, one timer, one popup window |

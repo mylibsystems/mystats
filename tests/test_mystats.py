@@ -157,6 +157,18 @@ class CollectTest(Machine):
         self.set(gpu={"show_asleep": "true"})
         self.assertIn("gpu:card0\tRadeon Fake 9000\tshown", self.run_cli("--devices").stdout)
 
+    def test_bluetooth_is_shown_while_its_radio_is_on(self):
+        self.machine()
+        d = self.dump()
+        self.assertEqual((d["bluetooth.hci0.on"], d["bluetooth.hci0.links"], d["bluetooth.hci0.visible"]), ("1", "2", "1"))
+        self.tmp.cleanup()
+        self.setUp()
+        self.machine(first={"bluetooth_off": True})
+        d = self.dump()
+        self.assertEqual((d["bluetooth.hci0.on"], d["bluetooth.hci0.visible"]), ("0", "0"))
+        self.set(bluetooth={"show_off": "true"})
+        self.assertEqual(self.dump()["bluetooth.hci0.visible"], "1")
+
     def test_the_battery(self):
         self.machine()
         d = self.dump()
@@ -205,7 +217,8 @@ class SettingsTest(Machine):
     def test_the_settings_file_of_the_window_is_read_by_the_plugin(self):
         self.machine()
         self.set(cpu={"enabled": "false"}, memory={"enabled": "false"}, gpu={"enabled": "false"}, disk={"enabled": "false"},
-                 network={"enabled": "false"}, battery={"enabled": "false"}, sensors={"enabled": "false"})
+                 network={"enabled": "false"}, battery={"enabled": "false"}, sensors={"enabled": "false"},
+                 bluetooth={"enabled": "false"})
         self.assertEqual(self.run_cli("--devices").stdout, "")
         png = os.path.join(self.tmp.name, "none.png")
         self.assertEqual(self.run_cli("--render-panel", png, check=False).returncode, 1)
@@ -231,7 +244,7 @@ class PictureTest(Machine):
         width, height = self.size("--render-panel")
         self.assertEqual(height, 24 + 8)
         self.assertGreater(width, 200)
-        for kind in ("cpu", "gpu", "memory", "disk", "network", "battery", "sensors", "all"):
+        for kind in ("cpu", "gpu", "memory", "disk", "network", "bluetooth", "battery", "sensors", "all"):
             w, h = self.size("--render-popup", kind)
             self.assertGreaterEqual(w, 300, kind)
             self.assertGreater(h, 100, kind)
@@ -313,7 +326,7 @@ class SettingsWindowTest(unittest.TestCase):
 
     def test_the_pages(self):
         self.assertEqual(len(set(ui.PAGE_NAMES)), len(ui.PAGE_NAMES))
-        for name in ("general", "panel", "popup", "cpu", "gpu", "memory", "disk", "network", "battery", "sensors", "devices", "about"):
+        for name in ("general", "panel", "popup", "cpu", "gpu", "memory", "disk", "network", "bluetooth", "battery", "sensors", "devices", "about"):
             self.assertIn(name, ui.PAGE_NAMES)
 
     def test_one_version_everywhere(self):

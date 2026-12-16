@@ -13,7 +13,8 @@ static const char *HELP =
     "  mystats --devices                  the devices found: kind:id<TAB>name<TAB>shown or hidden\n"
     "  mystats --defaults                 every setting with its default, as a settings file\n"
     "  mystats --render-panel FILE.png    the panel strip\n"
-    "  mystats --render-popup KIND FILE.png   the popup of cpu, gpu, memory, disk, network, battery, sensors or all\n"
+    "  mystats --render-popup KIND FILE.png   the popup of cpu, gpu, memory, disk, network, bluetooth,\n"
+    "                                     battery, sensors or all\n"
     "  mystats --version\n\n"
     "options: --settings FILE (default ~/.config/mystats/settings.ini), --height PX (24), --max-width PX (0 = any),\n"
     "         --samples N (2),\n"
@@ -34,6 +35,9 @@ static void devices(const Model *m, const Config *c)
                 name = m->gpu[i].name;
             } else if (k == K_NET) {
                 g_snprintf(text, sizeof text, "%s (%s%s)", id, m->net[i].type, m->net[i].up ? "" : ", no link");
+                name = text;
+            } else if (k == K_BT) {
+                g_snprintf(text, sizeof text, "Bluetooth %s%s", id, m->bt[i].on ? "" : " (off)");
                 name = text;
             } else if (k == K_CPU) {
                 name = m->cpu.model;

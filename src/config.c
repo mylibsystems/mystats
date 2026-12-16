@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-const char *const KIND_NAMES[K_COUNT] = {"cpu", "gpu", "memory", "disk", "network", "battery", "sensors"};
+const char *const KIND_NAMES[K_COUNT] = {"cpu", "gpu", "memory", "disk", "network", "battery", "sensors", "bluetooth"};
 
 /* The one list of settings and their defaults. `mystats --defaults` prints it and the settings
  * window's test holds that it has a row for each. */
@@ -12,7 +12,7 @@ const ConfigDefault CONFIG_DEFAULTS[] = {
     {"general", "history", "60"},
     {"general", "theme", "auto"},
     {"general", "popup", "device"},
-    {"general", "order", "cpu;gpu;memory;disk;network;sensors;battery"},
+    {"general", "order", "cpu;gpu;memory;disk;network;bluetooth;sensors;battery"},
     {"general", "font", ""},
     {"general", "byte_base", "1024"},
     {"panel", "max_width_percent", "35"},
@@ -53,6 +53,9 @@ const ConfigDefault CONFIG_DEFAULTS[] = {
     {"sensors", "sensor", "cpu"},
     {"sensors", "every_s", "4"},
     {"sensors", "rescan_s", "30"},
+    {"bluetooth", "enabled", "true"},
+    {"bluetooth", "widgets", "icon;mini"},
+    {"bluetooth", "show_off", "false"},
     {"devices", "hidden", ""},
     {"thresholds", "load_warn", "60"},
     {"thresholds", "load_critical", "85"},
@@ -172,6 +175,7 @@ void config_load(Config *c, const char *path)
     c->net_show_inactive = flag("network", "show_inactive");
     c->net_show_software = flag("network", "show_software");
     c->bat_percent = flag("battery", "show_percent");
+    c->bt_show_off = flag("bluetooth", "show_off");
     c->battery_every_s = num("battery", "every_s", 1, 3600);
     g_strlcpy(c->sensor, str("sensors", "sensor"), sizeof c->sensor);
     c->sensors_every_s = num("sensors", "every_s", 1, 3600);

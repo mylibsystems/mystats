@@ -15,7 +15,7 @@ ARCH = $(shell uname -m)
 BUNDLE = mystats-$(VERSION)-linux-$(ARCH)
 CFLAGS ?= -Os
 FLAGS = $(CFLAGS) -Wall -Wextra -Wno-unused-parameter -Isrc -DSETTINGS_CMD='"$(PREFIX)/bin/mystats-settings"'
-CORE = src/collect.c src/config.c src/draw.c src/smart.c
+CORE = src/collect.c src/config.c src/draw.c src/smart.c src/bluez.c
 HEADERS = $(wildcard src/*.h)
 PREVIEW ?= $(HOME)/.cache/mystats/preview
 
@@ -63,7 +63,7 @@ devices: build/mystats ## List the devices found
 
 preview: build/mystats ## Paint the panel strip and every popup into PNG files [PREVIEW=folder]
 	@mkdir -p $(PREVIEW) && build/mystats --render-panel $(PREVIEW)/panel.png && \
-	for k in cpu gpu memory disk network battery sensors; do build/mystats --render-popup $$k $(PREVIEW)/$$k.png || true; done; \
+	for k in cpu gpu memory disk network bluetooth battery sensors; do build/mystats --render-popup $$k $(PREVIEW)/$$k.png || true; done; \
 	echo "painted into $(PREVIEW)"
 
 release: ## Commit every change and push to main; GitHub Actions tests, bumps, builds and releases [MSG="feat: ..."]

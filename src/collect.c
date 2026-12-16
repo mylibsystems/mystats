@@ -1007,6 +1007,64 @@ static void collect_batteries(Model *m, gboolean rates)
     m->n_bat = kept;
 }
 
+/* ------------------------------------------------------------------ bluetooth */
+
+/* Each radio, whether it is switched on (its rfkill switch) and how many links it holds. */
+static void collect_bt(Model *m, gboolean detail)
+{
+    for (int i = 0; i < m->n_bt; i++) {
+        m->bt[i].seen = FALSE;
+        m->bt[i].links = 0;
+    }
+    DIR *dir = opendir(P("/sys/class/bluetooth"));
+    struct dirent *e;
+    char names[32][24];
+    int n_names = 0;
+    while (dir && (e = readdir(dir)))
+        if (e->d_name[0] != '.' && n_names < 32)
+            g_strlcpy(names[n_names++], e->d_name, sizeof names[0]);
+    if (dir)
+        closedir(dir);
+    for (int j = 0; j < n_names; j++) {
+        if (strchr(names[j], ':'))
+            continue;
+        int at = model_find(m, K_BT, names[j]);
+        if (at < 0) {
+            if (m->n_bt >= MAX_BT)
+                continue;
+            at = m->n_bt++;
+            memset(&m->bt[at], 0, sizeof(Bt));
+            g_strlcpy(m->bt[at].id, names[j], sizeof m->bt[at].id);
+        }
+        Bt *b = &m->bt[at];
+        b->seen = b->on = TRUE;
+        DIR *own = opendir(P("/sys/class/bluetooth/%s", b->id));
+        while (own && (e = readdir(own)))
+            if (!strncmp(e->d_name, "rfkill", 6) &&
+                (rd_num(P("/sys/class/bluetooth/%s/%s/soft", b->id, e->d_name), 0) > 0 ||
+                 rd_num(P("/sys/class/bluetooth/%s/%s/hard", b->id, e->d_name), 0) > 0))
+                b->on = FALSE;
+        if (own)
+            closedir(own);
+    }
+    for (int j = 0; j < n_names; j++) { /* "hci0:256" is a link of hci0 */
+        char *colon = strchr(names[j], ':');
+        if (!colon)
+            continue;
+        *colon = '\0';
+        int at = model_find(m, K_BT, names[j]);
+        if (at >= 0)
+            m->bt[at].links++;
+    }
+    int kept = 0;
+    for (int i = 0; i < m->n_bt; i++)
+        if (m->bt[i].seen)
+            m->bt[kept++] = m->bt[i];
+    m->n_bt = kept;
+    if (detail && !root[0])
+        collect_bluez(m);
+}
+
 /* ------------------------------------------------------------------ processes */
 
 static void top_insert(Proc *top, int n, const Proc *p, gboolean by_cpu)
@@ -1095,6 +1153,7 @@ void collect(Model *m, const Config *c, CollectMode mode)
     collect_nets(m, c, dt, rates, detail);
     if (detail || due(&m->t_bat, c->battery_every_s, now))
         collect_batteries(m, rates);
+    collect_bt(m, detail);
     if (detail)
         collect_top(m, c, now);
 }
@@ -1106,6 +1165,7 @@ int model_count(const Model *m, Kind kind)
     case K_DISK: return m->n_disk;
     case K_NET: return m->n_net;
     case K_BAT: return m->n_bat;
+    case K_BT: return m->n_bt;
     case K_SENS: return m->n_sens > 0 || m->main_temp > 0 ? 1 : 0;
     default: return 1;
     }
@@ -1118,6 +1178,7 @@ const char *model_id(const Model *m, Kind kind, int i)
     case K_DISK: return m->disk[i].id;
     case K_NET: return m->net[i].id;
     case K_BAT: return m->bat[i].id;
+    case K_BT: return m->bt[i].id;
     default: return KIND_NAMES[kind];
     }
 }
@@ -1138,6 +1199,8 @@ gboolean model_visible(const Model *m, const Config *c, Kind kind, int i)
         return FALSE;
     if (kind == K_GPU)
         return !m->gpu[i].asleep || c->gpu_show_asleep;
+    if (kind == K_BT)
+        return m->bt[i].on || c->bt_show_off;
     if (kind == K_NET && m->net[i].software && !c->net_show_software)
         return FALSE;
     return kind != K_NET || m->net[i].up || c->net_show_inactive;
@@ -1190,6 +1253,9 @@ void model_dump(const Model *m, const Config *c, GString *o)
     g_string_append_printf(o, "battery.ac=%d\n", m->has_ac ? m->ac_online : -1);
     for (int i = 0; i < m->n_periph; i++)
         g_string_append_printf(o, "battery.device%d=%s %.0f\n", i, m->periph[i].name, m->periph[i].pct);
+    for (int i = 0; i < m->n_bt; i++)
+        g_string_append_printf(o, "bluetooth.%s.on=%d\nbluetooth.%s.links=%d\nbluetooth.%s.visible=%d\n", m->bt[i].id, m->bt[i].on,
+                               m->bt[i].id, m->bt[i].links, m->bt[i].id, model_visible(m, c, K_BT, i));
     g_string_append_printf(o, "sensors.main=%.1f\n", m->main_temp);
     for (int i = 0; i < m->n_sens; i++)
         g_string_append_printf(o, "sensors.%c.%s=%.1f\n", m->sens[i].unit, m->sens[i].name, m->sens[i].value);

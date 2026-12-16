@@ -25,7 +25,7 @@ typedef struct {
     gboolean disk_smart;
     int smart_every_s;
     int mounts_every_s, disk_temp_every_s, battery_every_s, sensors_every_s, sensors_rescan_s;
-    gboolean net_show_inactive, net_show_software, bat_percent, gpu_show_asleep;
+    gboolean net_show_inactive, net_show_software, bat_percent, gpu_show_asleep, bt_show_off;
     double load_warn, load_crit, temp_warn, temp_crit, bat_low;
     Rgba accent, second, ok, warn, crit;
 } Config;

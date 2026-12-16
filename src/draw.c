@@ -301,6 +301,11 @@ static void glyph(cairo_t *cr, Kind kind, const char *variant, double x, double 
             cairo_stroke(cr);
         }
         break;
+    case K_BT: /* the rune */
+        cairo_move_to(cr, 4.6, 5.2), cairo_line_to(cr, 11.2, 10.8), cairo_line_to(cr, 8, 14), cairo_line_to(cr, 8, 2);
+        cairo_line_to(cr, 11.2, 5.2), cairo_line_to(cr, 4.6, 10.8);
+        cairo_stroke(cr);
+        break;
     case K_BAT:
         rounded(cr, 1.2, 4.5, 11.8, 7, 1.6);
         cairo_stroke(cr);
@@ -435,6 +440,13 @@ static void feed(const Model *m, const Config *c, Kind kind, int i, Feed *f)
         f->templ = "999 MB/s";
         break;
     }
+    case K_BT:
+        g_strlcpy(f->label, "BT", sizeof f->label);
+        f->templ = "0";
+        f->dimmed = !m->bt[i].on;
+        f->h1 = NULL;
+        g_snprintf(f->value, sizeof f->value, m->bt[i].on ? "%d" : "off", m->bt[i].links);
+        return;
     case K_BAT:
         g_strlcpy(f->label, "BAT", sizeof f->label);
         f->pct = m->bat[i].pct;
@@ -643,7 +655,7 @@ static double item_draw(cairo_t *cr, const Model *m, const Config *c, Kind kind,
             used = w_mini(cr, c, &f, x, h, fg);
         else if (!strcmp(*w, "label"))
             used = w_label(cr, c, &f, x, h, fg);
-        else if (!strcmp(*w, "line_chart"))
+        else if (!strcmp(*w, "line_chart") && f.h1)
             used = w_line(cr, c, &f, x, h, fg);
         else if (!strcmp(*w, "bar_chart"))
             used = w_bars(cr, c, &f, x, h, fg);
@@ -1155,6 +1167,38 @@ static void card_bat(Card *k, const Model *m, int i)
     }
 }
 
+static void card_bt(Card *k, const Model *m, int i)
+{
+    const Bt *b = &m->bt[i];
+    const Config *c = k->c;
+    char v[64];
+    int connected = 0;
+    for (int j = 0; j < b->n_dev; j++)
+        connected += b->dev[j].connected;
+    connected = MAX(connected, b->links);
+    g_snprintf(v, sizeof v, "%d", connected);
+    c_header(k, K_BT, NULL, "Bluetooth", b->name[0] ? b->name : b->id, -1, c->accent, b->on ? v : "off");
+    c_row(k, "Radio", b->on ? "On" : "Off", NULL, b->on ? &c->ok : NULL);
+    g_snprintf(v, sizeof v, "%d", connected);
+    c_row(k, "Connected devices", v, NULL, NULL);
+    if (b->discovering)
+        c_row(k, "Searching", "Yes", NULL, NULL);
+    if (b->address[0])
+        c_row(k, "Address", b->address, NULL, NULL);
+    c_row(k, "Adapter", b->id, NULL, NULL);
+    if (b->n_dev) {
+        c_section(k, "DEVICES");
+        for (int j = 0; j < b->n_dev; j++) {
+            const BtDev *d = &b->dev[j];
+            if (d->connected && d->battery >= 0)
+                g_snprintf(v, sizeof v, "Connected · %d %%", d->battery);
+            else
+                g_strlcpy(v, d->connected ? "Connected" : "Not connected", sizeof v);
+            c_row(k, d->name, v, NULL, d->connected ? &c->ok : &k->p.dim);
+        }
+    }
+}
+
 static void card_sensors(Card *k, const Model *m)
 {
     const Config *c = k->c;
@@ -1194,6 +1238,7 @@ static double card(cairo_t *cr, const Model *m, const Config *c, const Pal *p, K
     case K_DISK: card_disk(&k, m, i); break;
     case K_NET: card_net(&k, m, i); break;
     case K_BAT: card_bat(&k, m, i); break;
+    case K_BT: card_bt(&k, m, i); break;
     default: card_sensors(&k, m); break;
     }
     return k.y - y + CARD_PAD - 4;

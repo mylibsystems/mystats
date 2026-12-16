@@ -10,6 +10,7 @@ typedef enum {
 
 void collect(Model *m, const Config *c, CollectMode mode);
 void collect_smart(Model *m);             /* smart.c: the disks' health, from the system's disk service */
+void collect_bluez(Model *m);             /* bluez.c: who the Bluetooth radio knows and is connected to */
 void collect_set_root(const char *root); /* tests: read /proc and /sys under this folder */
 void collect_set_dt(double seconds);     /* tests: the time between two samples */
 

@@ -14,9 +14,11 @@
 #define MAX_PERIPH 8
 #define MAX_SENSORS 64
 #define MAX_TOP 10
+#define MAX_BT 2
+#define MAX_BTDEV 12
 
-typedef enum { K_CPU, K_GPU, K_MEM, K_DISK, K_NET, K_BAT, K_SENS, K_COUNT } Kind;
-extern const char *const KIND_NAMES[K_COUNT]; /* cpu gpu memory disk network battery sensors */
+typedef enum { K_CPU, K_GPU, K_MEM, K_DISK, K_NET, K_BAT, K_SENS, K_BT, K_COUNT } Kind;
+extern const char *const KIND_NAMES[K_COUNT]; /* cpu gpu memory disk network battery sensors bluetooth */
 
 /* A ring of the newest HIST_MAX samples. */
 typedef struct {
@@ -118,6 +120,20 @@ typedef struct {
 } Sensor;
 
 typedef struct {
+    char name[56];
+    gboolean connected;
+    int battery; /* percent, < 0 = not told */
+} BtDev;
+
+typedef struct {
+    char id[16], name[64], address[20];
+    gboolean on, seen, discovering;
+    int links; /* connections the radio holds now */
+    BtDev dev[MAX_BTDEV];
+    int n_dev;
+} Bt;
+
+typedef struct {
     int pid;
     char name[32];
     double cpu;
@@ -138,6 +154,8 @@ typedef struct {
     Periph periph[MAX_PERIPH];
     int n_periph;
     gboolean has_ac, ac_online;
+    Bt bt[MAX_BT];
+    int n_bt;
     Sensor sens[MAX_SENSORS];
     int n_sens;
     double main_temp; /* the sensor the panel shows, < 0 = none */

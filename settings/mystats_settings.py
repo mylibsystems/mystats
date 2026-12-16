@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """MyStats shows every device of the computer on the Xfce panel: processor, graphics, memory,
-disks, networks, battery and sensors, each with a live number or chart and a popup of details.
+disks, networks, Bluetooth, battery and sensors, each with a live number or chart and a popup of details.
 
 This is its settings window: a process of its own, started from the popup's gear or the panel's
 "Properties", and gone when it is closed. Every setting of the plugin has a row here (a test
@@ -16,9 +16,9 @@ __version__ = "0.3.0"
 
 HOMEPAGE = "https://github.com/mylibsystems/mystats"
 CLI = os.environ.get("MYSTATS_CLI") or shutil.which("mystats") or "/usr/local/bin/mystats"
-KINDS = ["cpu", "gpu", "memory", "disk", "network", "sensors", "battery"]
+KINDS = ["cpu", "gpu", "memory", "disk", "network", "bluetooth", "sensors", "battery"]
 KIND_TITLES = {"cpu": "Processor", "gpu": "Graphics", "memory": "Memory", "disk": "Disks", "network": "Networks",
-               "sensors": "Sensors", "battery": "Battery"}
+               "sensors": "Sensors", "battery": "Battery", "bluetooth": "Bluetooth"}
 WIDGET_TITLES = {"icon": "Picture", "label": "Name", "mini": "Name over value", "line_chart": "Line chart",
                  "bar_chart": "Bars", "pie_chart": "Pie", "speed": "Two speeds", "battery": "Battery"}
 # the widgets each kind of device can show on the panel
@@ -30,6 +30,7 @@ WIDGETS = {
     "network": ["icon", "label", "mini", "line_chart", "speed"],
     "battery": ["icon", "label", "mini", "battery", "bar_chart", "pie_chart", "line_chart"],
     "sensors": ["icon", "label", "mini", "line_chart", "bar_chart"],
+    "bluetooth": ["icon", "label", "mini"],
 }
 WIDGETS_DOC = "Ticked ones are drawn, from the top of the list to the bottom. The arrows move a row."
 
@@ -106,6 +107,11 @@ PAGES = [
             ("network", "show_software", "VPNs as items of their own", "Off: a VPN or tunnel is no device; it is listed on the card of the network it runs over.", "switch", None),
             ("network", "ignore", "Never shown", "Interface names that start with one of these, separated by semicolons.", "entry", None),
             ("network", "unit", "Speeds in", "bytes: MB/s. bits: Mb/s, as providers sell it.", "combo", ["bytes", "bits"]),
+        ]),
+    ]),
+    kind_page("bluetooth", [
+        ("When the radio is off", [
+            ("bluetooth", "show_off", "Show Bluetooth while it is switched off", "Off: it leaves the panel until it is switched on again. The number on the panel is the devices connected now.", "switch", None),
         ]),
     ]),
     kind_page("battery", [

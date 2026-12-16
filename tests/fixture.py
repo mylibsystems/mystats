@@ -22,7 +22,7 @@ def link(root, path, target):
     os.symlink(target, full)
 
 
-def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False):
+def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, bluetooth_off=False):
     step = 1 if later else 0
     # two cores; between the samples: core 0 half busy, core 1 idle
     #                 user nice system idle iowait irq softirq steal
@@ -136,6 +136,12 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False):
     write(root, "/sys/class/drm/card0/device/mem_info_vram_total", str(2048 * MB))
     write(root, "/sys/class/drm/card0/device/mem_info_vram_used", str(512 * MB))
     write(root, "/usr/share/misc/pci.ids", "# made up\n1002  Advanced Micro Devices, Inc. [AMD/ATI]\n\t1234  Thing [Radeon Fake 9000]\n8086  Intel\n")
+
+    # bluetooth: one radio with two links, switched on or off
+    write(root, "/sys/class/bluetooth/hci0/rfkill1/soft", "1" if bluetooth_off else "0")
+    write(root, "/sys/class/bluetooth/hci0/rfkill1/hard", "0")
+    for handle in (256, 257):
+        os.makedirs(os.path.join(root, f"sys/class/bluetooth/hci0:{handle}"), exist_ok=True)
 
     # one process, for the popup's lists
     stat = "4242 (worker) S 1 1 1 0 -1 0 0 0 0 0 {u} {s} 0 0 20 0 1 0 100 1000000 5000 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0"

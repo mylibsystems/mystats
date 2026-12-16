@@ -1,3 +1,9 @@
+## v0.7.0 (2026-12-16)
+
+### Feat
+
+- the disks mounted over the network are listed on the network card
+
 ## v0.6.0 (2026-12-16)
 
 ### Feat

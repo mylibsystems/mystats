@@ -19,9 +19,12 @@ typedef struct {
 } Pal;
 
 static char family[64] = "Sans";
+static gboolean font_epoch_ok;
 
 void draw_set_font(const char *f)
 {
+    if (strcmp(family, f && *f ? f : "Sans"))
+        font_epoch_ok = FALSE;
     g_strlcpy(family, f && *f ? f : "Sans", sizeof family);
 }
 
@@ -51,13 +54,36 @@ static void src(cairo_t *cr, Rgba c)
 
 static PangoLayout *layout(cairo_t *cr, const char *s, double px, gboolean bold)
 {
-    PangoLayout *l = pango_cairo_create_layout(cr);
-    PangoFontDescription *d = pango_font_description_new();
-    pango_font_description_set_family(d, family);
-    pango_font_description_set_absolute_size(d, px * PANGO_SCALE);
-    pango_font_description_set_weight(d, bold ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_NORMAL);
+    /* a layout for each drawing context and a font description for each size, made once and kept */
+    static PangoLayout *kept[2];
+    static cairo_t *kept_for[2];
+    static GHashTable *fonts;
+    int slot = cr == draw_scratch() ? 0 : 1;
+    if (kept_for[slot] != cr || !kept[slot]) {
+        g_clear_object(&kept[slot]);
+        kept[slot] = pango_cairo_create_layout(cr);
+        kept_for[slot] = cr;
+    }
+    PangoLayout *l = g_object_ref(kept[slot]);
+    pango_cairo_update_layout(cr, l);
+    if (!fonts)
+        fonts = g_hash_table_new(NULL, NULL);
+    gpointer key = GINT_TO_POINTER((int)(px * 8) * 2 + (bold ? 1 : 0) + 1);
+    PangoFontDescription *d = font_epoch_ok ? g_hash_table_lookup(fonts, key) : NULL;
+    if (!font_epoch_ok) {
+        g_hash_table_remove_all(fonts); /* the family changed: the few old descriptions are let go */
+        font_epoch_ok = TRUE;
+    }
+    if (!d) {
+        d = pango_font_description_new();
+        pango_font_description_set_family(d, family);
+        pango_font_description_set_absolute_size(d, px * PANGO_SCALE);
+        pango_font_description_set_weight(d, bold ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_NORMAL);
+        g_hash_table_insert(fonts, key, d);
+    }
     pango_layout_set_font_description(l, d);
-    pango_font_description_free(d);
+    pango_layout_set_width(l, -1);
+    pango_layout_set_ellipsize(l, PANGO_ELLIPSIZE_NONE);
     pango_layout_set_text(l, s, -1);
     return l;
 }
@@ -650,15 +676,14 @@ static double panel_pass(cairo_t *cr, const Model *m, const Config *c, int h, Rg
             if (!model_visible(m, c, kind, i))
                 continue;
             const char *id = model_id(m, kind, i);
-            double w = item_draw(draw_scratch(), m, c, kind, i, 0, h, fg);
+            double w = item_draw(cr, m, c, kind, i, x + pad, h, fg);
             if (w <= 0)
                 continue;
             if (active_id && (int)kind == active_kind && !strcmp(id, active_id)) {
                 rounded(cr, x + 1, 1, w + 2 * pad - 2, h - 2, 4);
-                src(cr, alpha(fg, 0.14));
+                src(cr, alpha(fg, 0.16));
                 cairo_fill(cr);
             }
-            item_draw(cr, m, c, kind, i, x + pad, h, fg);
             if (items && n < MAX_ITEMS) {
                 items[n].kind = kind;
                 g_strlcpy(items[n].id, id, sizeof items[n].id);
@@ -1231,10 +1256,20 @@ void draw_popup(cairo_t *cr, const Model *m, const Config *c, gboolean dark, int
 double draw_panel(cairo_t *cr, const Model *m, const Config *c, int h, Rgba fg, double max_w, Item *items, int *n_items,
                   int active_kind, const char *active_id)
 {
-    for (int level = 0; level < FIT_LEVELS; level++) {
+    static int level;
+    if (cr != draw_scratch()) { /* painting: as it was last measured */
         fit_level(c, level);
-        if (max_w <= 0 || level == FIT_LEVELS - 1 || panel_pass(draw_scratch(), m, c, h, fg, NULL, NULL, -1, NULL) <= max_w)
+        return panel_pass(cr, m, c, h, fg, items, n_items, active_kind, active_id);
+    }
+    double w = 0;
+    /* start at the level that fitted last time; go back to a roomier one only when it fits again */
+    for (level = MAX(level - 1, 0); level < FIT_LEVELS; level++) {
+        fit_level(c, level);
+        w = panel_pass(cr, m, c, h, fg, items, n_items, active_kind, active_id);
+        if (max_w <= 0 || w <= max_w || level == FIT_LEVELS - 1)
             break;
     }
-    return panel_pass(cr, m, c, h, fg, items, n_items, active_kind, active_id);
+    if (level > 0 && max_w <= 0)
+        level = 0;
+    return w;
 }

@@ -14,6 +14,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB="$PREFIX/lib/mystats"
 DESCRIPTOR=/usr/share/xfce4/panel/plugins/mystats.desktop
 LAUNCHER="$PREFIX/share/applications/mystats-settings.desktop"
+STARTER="$PREFIX/share/applications/mystats.desktop"
 
 # Where this system's panel keeps its plugins.
 plugin_dir() {
@@ -55,7 +56,7 @@ add_to_panel() {
 if [ "${1:-install}" = uninstall ]; then
     was_on_panel=no
     if [ -n "$USER_NAME" ] && on_panel; then was_on_panel=yes; fi
-    rm -rf "$LIB" "$PLUGINS/libmystats.so" "$DESCRIPTOR" "$LAUNCHER" "$PREFIX/bin/mystats" "$PREFIX/bin/mystats-settings"
+    rm -rf "$LIB" "$PLUGINS/libmystats.so" "$DESCRIPTOR" "$LAUNCHER" "$STARTER" "$PREFIX/bin/mystats" "$PREFIX/bin/mystats-settings"
     for pid in $(plugin_pids); do kill "$pid" 2>/dev/null || true; done
     echo "Removed. The settings file (~/.config/mystats/settings.ini) stays."
     [ "$was_on_panel" = no ] || echo "It is still listed on the panel: right-click the empty place it left, Remove."
@@ -90,6 +91,7 @@ printf '#!/bin/sh\nMYSTATS_CLI=%s exec /usr/bin/python3 %s "$@"\n' "$PREFIX/bin/
 chmod 755 "$PREFIX/bin/mystats-settings"
 install -m 644 "$HERE/data/mystats.desktop" "$DESCRIPTOR"
 sed -e "s|@BIN@|$PREFIX/bin|g" "$HERE/data/mystats-settings.desktop" > "$LAUNCHER"
+sed -e "s|@BIN@|$PREFIX/bin|g" "$HERE/data/mystats-show.desktop" > "$STARTER"
 
 echo "Installed MyStats $("$PREFIX/bin/mystats" --version)."
 if [ -z "$USER_NAME" ] || ! id "$USER_NAME" >/dev/null 2>&1; then

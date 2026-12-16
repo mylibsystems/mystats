@@ -32,6 +32,9 @@ WIDGETS = {
     "sensors": ["icon", "label", "mini", "line_chart", "bar_chart"],
     "bluetooth": ["icon", "label", "mini"],
 }
+# the tabs of the Devices page
+DEVICE_TABS = [("Computer", ["cpu", "gpu", "memory"]), ("Disks", ["disk"]), ("Networks", ["network", "bluetooth"]),
+               ("Power and heat", ["sensors", "battery"])]
 WIDGETS_DOC = "Ticked ones are drawn, from the top of the list to the bottom. The arrows move a row."
 
 
@@ -48,7 +51,8 @@ def kind_page(kind, extra=()):
 # kinds: switch, spin (min, max), combo [choices], entry, color, chooser [choices]
 PAGES = [
     ("general", "General", [
-        ("Measuring", [
+        ("Behaviour", [
+            ("general", "autostart", "Launch at login", "Off: after a login MyStats stays off the panel until it is started from the applications menu (MyStats).", "switch", None),
             ("general", "interval_s", "Update every, seconds", "How often everything is read and drawn again. 1 is the liveliest, 2 costs half.", "spin", (1, 60)),
             ("general", "history", "Points in a chart", "How far back the line charts look: points times the update interval.", "spin", (10, 240)),
             ("general", "byte_base", "A kilobyte is, bytes", "1024 as disks and memory are sold by Linux tools, 1000 as on the box.", "combo", ["1024", "1000"]),
@@ -248,7 +252,7 @@ def main():
     pending = {"source": 0}
 
     win = Gtk.Window(title="MyStats Settings")
-    win.set_default_size(860, 700)
+    win.set_default_size(820, 700)
     win.set_icon_name("utilities-system-monitor")
     win.set_border_width(12)
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -377,9 +381,10 @@ def main():
         return text
 
     def framed_list(page_box, heading):
-        title = Gtk.Label(xalign=0, margin_top=8)
-        title.set_markup(f"<b>{GLib.markup_escape_text(heading)}</b>")
-        page_box.pack_start(title, False, False, 0)
+        if heading:  # under a tab the tab is the heading
+            title = Gtk.Label(xalign=0, margin_top=8)
+            title.set_markup(f"<b>{GLib.markup_escape_text(heading)}</b>")
+            page_box.pack_start(title, False, False, 0)
         frame = Gtk.Frame()
         listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         frame.add(listbox)
@@ -391,10 +396,21 @@ def main():
         scroll.add(child)
         return scroll
 
+    def tabbed(tabs):
+        """One tab for each group of a page, so a page is as tall as its longest group and not as
+        all of them together. A page of one group needs no tab."""
+        if len(tabs) == 1:
+            return scrolled(tabs[0][1])
+        book = Gtk.Notebook(border_width=10, scrollable=True)
+        for heading, child in tabs:
+            book.append_page(scrolled(child), Gtk.Label(label=heading))
+        return book
+
     def settings_page(groups):
-        page_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, border_width=14)
+        tabs = []
         for heading, group in groups:
-            listbox = framed_list(page_box, heading)
+            page_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, border_width=14)
+            listbox = framed_list(page_box, heading if len(groups) == 1 else None)
             for section, key, label, doc, kind, extra in group:
                 row = Gtk.Box(spacing=16, border_width=10)
                 row.pack_start(caption(label, doc), True, True, 0)
@@ -402,15 +418,17 @@ def main():
                 w.set_valign(Gtk.Align.CENTER)
                 row.pack_end(w, False, False, 0)
                 listbox.add(row)
-        return scrolled(page_box)
+            tabs.append((heading, page_box))
+        return tabbed(tabs)
 
     def devices_page():
         """Every device found now, with a switch. A device that comes later is shown by itself."""
-        page_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, border_width=14)
-        intro = Gtk.Label(xalign=0, wrap=True)
+        whole = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        intro = Gtk.Label(xalign=0, wrap=True, margin=14, margin_bottom=0)
         intro.set_text("Every device is found and shown by itself: a disk that is plugged in appears, a network "
                        "that loses its link leaves. Switch off the ones you never want to see.")
-        page_box.pack_start(intro, False, False, 0)
+        whole.pack_start(intro, False, False, 0)
+        tabs = []
         found = devices()
         hidden = hidden_list(settings["devices"]["hidden"])
         known = [ident for ident, _name in found]
@@ -421,20 +439,26 @@ def main():
                 now.append(ident)
             changed("devices", "hidden", ";".join(now))
 
-        for kind in KINDS:
-            mine = [(ident, name) for ident, name in found if ident.split(":")[0] == kind]
-            mine += [(ident, "not connected now") for ident in hidden if ident.split(":")[0] == kind and ident not in known]
-            if not mine:
-                continue
-            listbox = framed_list(page_box, KIND_TITLES[kind])
-            for ident, name in mine:
-                row = Gtk.Box(spacing=16, border_width=10)
-                row.pack_start(caption(name, ident), True, True, 0)
-                w = Gtk.Switch(active=ident not in hidden, valign=Gtk.Align.CENTER)
-                w.connect("notify::active", toggled, ident)
-                row.pack_end(w, False, False, 0)
-                listbox.add(row)
-        return scrolled(page_box)
+        for tab, kinds in DEVICE_TABS:
+            page_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, border_width=14)
+            for kind in kinds:
+                mine = [(ident, name) for ident, name in found if ident.split(":")[0] == kind]
+                mine += [(ident, "not connected now") for ident in hidden if ident.split(":")[0] == kind and ident not in known]
+                if not mine:
+                    continue
+                listbox = framed_list(page_box, KIND_TITLES[kind])
+                for ident, name in mine:
+                    row = Gtk.Box(spacing=16, border_width=10)
+                    row.pack_start(caption(name, ident), True, True, 0)
+                    w = Gtk.Switch(active=ident not in hidden, valign=Gtk.Align.CENTER)
+                    w.connect("notify::active", toggled, ident)
+                    row.pack_end(w, False, False, 0)
+                    listbox.add(row)
+            if page_box.get_children():
+                tabs.append((tab, page_box))
+        if tabs:
+            whole.pack_start(tabbed(tabs), True, True, 0)
+        return whole
 
     def about_page():
         about = Gtk.Grid(column_spacing=16, row_spacing=8, border_width=18)

@@ -639,33 +639,42 @@ static double item_draw(cairo_t *cr, const Model *m, const Config *c, Kind kind,
     Feed f;
     double x0 = x;
     feed(m, c, kind, i, &f);
-    char **widgets = g_strsplit_set(c->widgets[kind], ";, ", -1);
+    char widgets[8][16];
+    int n_widgets = 0;
+    for (const char *p = c->widgets[kind]; *p && n_widgets < 8;) { /* "line_chart;mini" */
+        gsize len = strcspn(p, ";, ");
+        if (len)
+            g_strlcpy(widgets[n_widgets++], p, MIN(len + 1, sizeof widgets[0]));
+        p += len + strspn(p + len, ";, ");
+    }
     const char *only = NULL;
     if (fit.single) { /* the one widget that says most in the least room */
         const char *best[] = {"mini", "speed", "battery", "bar_chart", "pie_chart", "line_chart", "label", "icon"};
         for (guint b = 0; b < G_N_ELEMENTS(best) && !only; b++)
-            if (g_strv_contains((const char *const *)widgets, best[b]))
-                only = best[b];
+            for (int j = 0; j < n_widgets && !only; j++)
+                if (!strcmp(widgets[j], best[b]))
+                    only = best[b];
     }
-    for (char **w = widgets; *w; w++) {
+    for (int j = 0; j < n_widgets; j++) {
+        const char *w = widgets[j];
         double used = 0;
-        if ((only && strcmp(*w, only)) || (!fit.icons && !only && !strcmp(*w, "icon") && g_strv_length(widgets) > 1))
+        if ((only && strcmp(w, only)) || (!fit.icons && !only && !strcmp(w, "icon") && n_widgets > 1))
             continue;
-        if (!strcmp(*w, "mini"))
+        if (!strcmp(w, "mini"))
             used = w_mini(cr, c, &f, x, h, fg);
-        else if (!strcmp(*w, "label"))
+        else if (!strcmp(w, "label"))
             used = w_label(cr, c, &f, x, h, fg);
-        else if (!strcmp(*w, "line_chart") && f.h1)
+        else if (!strcmp(w, "line_chart") && f.h1)
             used = w_line(cr, c, &f, x, h, fg);
-        else if (!strcmp(*w, "bar_chart"))
+        else if (!strcmp(w, "bar_chart"))
             used = w_bars(cr, c, &f, x, h, fg);
-        else if (!strcmp(*w, "pie_chart"))
+        else if (!strcmp(w, "pie_chart"))
             used = w_pie(cr, c, &f, x, h, fg);
-        else if (!strcmp(*w, "speed") && (kind == K_NET || kind == K_DISK))
+        else if (!strcmp(w, "speed") && (kind == K_NET || kind == K_DISK))
             used = w_speed(cr, c, &f, x, h, fg);
-        else if (!strcmp(*w, "battery") && kind == K_BAT)
+        else if (!strcmp(w, "battery") && kind == K_BAT)
             used = w_battery(cr, c, m, i, x, h, fg);
-        else if (!strcmp(*w, "icon")) {
+        else if (!strcmp(w, "icon")) {
             double s = MIN(h - 8.0, 16);
             glyph(cr, kind, f.variant, x, (h - s) / 2, s, alpha(fg, f.dimmed ? 0.5 : 0.9));
             used = s;
@@ -673,7 +682,6 @@ static double item_draw(cairo_t *cr, const Model *m, const Config *c, Kind kind,
         if (used > 0)
             x += used + GAP;
     }
-    g_strfreev(widgets);
     return x > x0 ? x - x0 - GAP : 0;
 }
 
@@ -1013,24 +1021,24 @@ static void card_disk(Card *k, const Model *m, int i)
     fmt_bytes(b, sizeof b, (double)d->wr_total, c->byte_base);
     g_snprintf(v, sizeof v, "%s / %s", a, b);
     c_row(k, "Read / written since start", v, NULL, NULL);
-    if (d->smart != SMART_UNKNOWN) {
+    if (d->smart.state != SMART_UNKNOWN) {
         c_section(k, "HEALTH (SMART)");
-        const Rgba *color = d->smart == SMART_GOOD ? &c->ok : d->smart == SMART_WORN ? &c->warn : d->smart == SMART_FAILING ? &c->crit : NULL;
-        c_row(k, "Status", d->smart == SMART_GOOD ? "Good" : d->smart == SMART_WORN ? "Passed, with bad sectors"
-                           : d->smart == SMART_FAILING ? "FAILING" : "Not reported by this disk", NULL, color);
-        if (d->smart > SMART_NONE) {
-            g_snprintf(v, sizeof v, "%" G_GINT64_FORMAT, d->smart_bad);
-            c_row(k, "Bad sectors", v, NULL, d->smart_bad ? &c->warn : NULL);
-            if (d->smart_attrs) {
-                g_snprintf(v, sizeof v, "%d", d->smart_attrs);
+        const Rgba *color = d->smart.state == SMART_GOOD ? &c->ok : d->smart.state == SMART_WORN ? &c->warn : d->smart.state == SMART_FAILING ? &c->crit : NULL;
+        c_row(k, "Status", d->smart.state == SMART_GOOD ? "Good" : d->smart.state == SMART_WORN ? "Passed, with bad sectors"
+                           : d->smart.state == SMART_FAILING ? "FAILING" : "Not reported by this disk", NULL, color);
+        if (d->smart.state > SMART_NONE) {
+            g_snprintf(v, sizeof v, "%" G_GINT64_FORMAT, d->smart.bad);
+            c_row(k, "Bad sectors", v, NULL, d->smart.bad ? &c->warn : NULL);
+            if (d->smart.attrs) {
+                g_snprintf(v, sizeof v, "%d", d->smart.attrs);
                 c_row(k, "Failing attributes", v, NULL, &c->crit);
             }
-            if (d->smart_hours > 0) {
-                g_snprintf(v, sizeof v, "%.1f years (%.0f h)", d->smart_hours / 8766, d->smart_hours);
+            if (d->smart.hours > 0) {
+                g_snprintf(v, sizeof v, "%.1f years (%.0f h)", d->smart.hours / 8766, d->smart.hours);
                 c_row(k, "Powered on", v, NULL, NULL);
             }
-            if (d->smart_test[0])
-                c_row(k, "Last self-test", d->smart_test, NULL, strcmp(d->smart_test, "success") ? &c->warn : NULL);
+            if (d->smart.test[0])
+                c_row(k, "Last self-test", d->smart.test, NULL, strcmp(d->smart.test, "success") ? &c->warn : NULL);
         }
     }
     g_snprintf(v, sizeof v, "/dev/%s", d->id);
@@ -1173,11 +1181,11 @@ static void card_bt(Card *k, const Model *m, int i)
     const Config *c = k->c;
     char v[64];
     int connected = 0;
-    for (int j = 0; j < b->n_dev; j++)
-        connected += b->dev[j].connected;
+    for (int j = 0; j < b->info.n_dev; j++)
+        connected += b->info.dev[j].connected;
     connected = MAX(connected, b->links);
     g_snprintf(v, sizeof v, "%d", connected);
-    c_header(k, K_BT, NULL, "Bluetooth", b->name[0] ? b->name : b->id, -1, c->accent, b->on ? v : "off");
+    c_header(k, K_BT, NULL, "Bluetooth", b->info.name[0] ? b->info.name : b->id, -1, c->accent, b->on ? v : "off");
     if (b->counted) {
         char total[24];
         c_chart(k, &b->h_rx, c->accent, &b->h_tx, c->second, 0);
@@ -1195,15 +1203,15 @@ static void card_bt(Card *k, const Model *m, int i)
     c_row(k, "Radio", b->on ? "On" : "Off", NULL, b->on ? &c->ok : NULL);
     g_snprintf(v, sizeof v, "%d", connected);
     c_row(k, "Connected devices", v, NULL, NULL);
-    if (b->discovering)
+    if (b->info.discovering)
         c_row(k, "Searching", "Yes", NULL, NULL);
-    if (b->address[0])
-        c_row(k, "Address", b->address, NULL, NULL);
+    if (b->info.address[0])
+        c_row(k, "Address", b->info.address, NULL, NULL);
     c_row(k, "Adapter", b->id, NULL, NULL);
-    if (b->n_dev) {
+    if (b->info.n_dev) {
         c_section(k, "DEVICES");
-        for (int j = 0; j < b->n_dev; j++) {
-            const BtDev *d = &b->dev[j];
+        for (int j = 0; j < b->info.n_dev; j++) {
+            const BtDev *d = &b->info.dev[j];
             if (d->connected && d->battery >= 0)
                 g_snprintf(v, sizeof v, "Connected · %d %%", d->battery);
             else
@@ -1263,15 +1271,24 @@ void draw_popup(cairo_t *cr, const Model *m, const Config *c, gboolean dark, int
 {
     Pal p = dark ? (Pal){{0.105, 0.11, 0.13, 0.97}, {1, 1, 1, 0.93}, {1, 1, 1, 0.56}, {1, 1, 1, 0.10}, {1, 1, 1, 0.14}}
                  : (Pal){{0.965, 0.965, 0.975, 0.98}, {0, 0, 0, 0.88}, {0, 0, 0, 0.56}, {0, 0, 0, 0.08}, {0, 0, 0, 0.16}};
-    struct {
+    /* the cards and their heights, kept for as long as the model and the question are the same:
+     * the popup is measured to place its window and then painted, and lays out once for both */
+    static struct {
         Kind kind;
         int i;
         double h;
     } cards[MAX_ITEMS];
-    int n = 0;
+    static int n;
+    static const Model *of;
+    static guint64 rev;
+    static int of_kind;
+    static char of_id[32];
+    gboolean same = cr && of == m && rev == m->rev && n > 0 && of_kind == kind && !strcmp(of_id, id ? id : "");
     gboolean combined = !strcmp(c->popup, "combined"), alone = !strcmp(c->popup, "device") && id;
     /* the clicked device first, then the others of its kind, then (combined) every other kind */
-    for (int pass = 0; pass < 2; pass++)
+    if (!same)
+        n = 0;
+    for (int pass = 0; pass < 2 && !same; pass++)
         for (int o = 0; o < c->n_order; o++) {
             Kind k = c->order[o];
             if (!combined && (int)k != kind)
@@ -1286,6 +1303,10 @@ void draw_popup(cairo_t *cr, const Model *m, const Config *c, gboolean dark, int
                 }
             }
         }
+    of = m;
+    rev = m->rev;
+    of_kind = kind;
+    g_strlcpy(of_id, id ? id : "", sizeof of_id);
     /* flow: fill a column, start the next one when a card no longer fits under the last */
     double x = 0, y = 0, width = 0, height = 0;
     for (int j = 0; j < n; j++) {
@@ -1321,8 +1342,8 @@ double draw_panel(cairo_t *cr, const Model *m, const Config *c, int h, Rgba fg, 
         return panel_pass(cr, m, c, h, fg, items, n_items, active_kind, active_id);
     }
     double w = 0;
-    /* start at the level that fitted last time; go back to a roomier one only when it fits again */
-    for (level = MAX(level - 1, 0); level < FIT_LEVELS; level++) {
+    /* measuring: the roomiest level that fits */
+    for (level = 0; level < FIT_LEVELS; level++) {
         fit_level(c, level);
         w = panel_pass(cr, m, c, h, fg, items, n_items, active_kind, active_id);
         if (max_w <= 0 || w <= max_w || level == FIT_LEVELS - 1)
@@ -1331,4 +1352,29 @@ double draw_panel(cairo_t *cr, const Model *m, const Config *c, int h, Rgba fg, 
     if (level > 0 && max_w <= 0)
         level = 0;
     return w;
+}
+
+guint draw_panel_signature(const Model *m, const Config *c)
+{
+    guint sig = 5381;
+    Feed f;
+#define MIX(text) \
+    for (const char *p = (text); *p; p++) \
+        sig = sig * 33 ^ (guchar)*p
+    for (int o = 0; o < c->n_order; o++) {
+        Kind kind = c->order[o];
+        for (int i = 0, count = model_count(m, kind); i < count; i++) {
+            if (!model_visible(m, c, kind, i))
+                continue;
+            feed(m, c, kind, i, &f);
+            sig = (sig * 33 ^ (guint)kind) * 33 ^ (guint)f.n_bars;
+            MIX(model_id(m, kind, i));
+            MIX(f.label);
+            MIX(f.templ);
+            if (kind == K_BAT) /* the one widget as wide as its number */
+                MIX(f.value);
+        }
+    }
+#undef MIX
+    return sig;
 }

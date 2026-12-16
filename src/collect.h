@@ -8,9 +8,38 @@ typedef enum {
     COLLECT_DETAIL_ONLY /* only the popup's extras, without touching the rates (a popup just opened) */
 } CollectMode;
 
-void collect(Model *m, const Config *c, CollectMode mode);
-void collect_smart(Model *m);             /* smart.c: the disks' health, from the system's disk service */
-void collect_bluez(Model *m);             /* bluez.c: who the Bluetooth radio knows and is connected to */
+#define FOCUS_ALL (~0u)
+#define FOCUS(kind) (1u << (kind))
+
+/* `focus` says whose popup is open (FOCUS(kind) bits): only their extras are read. */
+void collect(Model *m, const Config *c, CollectMode mode, unsigned focus);
+/* Takes in what the slow lane has answered since; TRUE when the model changed by it. */
+gboolean collect_merge(Model *m, const Config *c);
+
+/* slow.c: the questions that wait for a device or another program, run off the painting thread. */
+#define SLOW_PATHS 48
+#define SLOW_TEMPS 16
+typedef struct {
+    char path[256];
+    guint64 total, used;
+    gboolean ok;
+} SlowSpace;
+typedef struct {
+    int n_mounts, n_temps, n_disks, n_bt;
+    gboolean smart, bluez;                 /* ask the disks' health, the radios' devices */
+    SlowSpace space[SLOW_PATHS];           /* how full each mounted file system is */
+    char temp_path[SLOW_TEMPS][256];       /* the drives' temperature files */
+    double temp[SLOW_TEMPS];
+    char disk[MAX_DISKS][32], bt[MAX_BT][16];
+    SmartInfo smart_of[MAX_DISKS];
+    BtInfo bt_of[MAX_BT];
+} SlowJob;
+gboolean slow_post(const SlowJob *job); /* FALSE = the one before is not done yet */
+gboolean slow_take(SlowJob *out);       /* TRUE = a finished job, with its answers */
+/* Run the jobs in a worker thread and call `done` on the main loop after each (NULL = stop
+ * calling). Without it a job runs inside slow_post. */
+void slow_background(void (*done)(gpointer), gpointer data);
+void slow_wait(void); /* until the running job is done */
 void collect_set_root(const char *root); /* tests: read /proc and /sys under this folder */
 void collect_set_dt(double seconds);     /* tests: the time between two samples */
 

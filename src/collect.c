@@ -1,6 +1,8 @@
 /* MyStats: reads the computer. Everything comes from /proc and /sys with plain read() calls:
- * no process is started, no library is asked, no file is kept open. Devices are found again on
- * every pass, so a disk or a network that appears or goes is in the model one tick later. */
+ * no process is started, no file is kept open. Devices are found again on every pass, so a disk
+ * or a network that appears or goes is in the model one tick later. What can keep its asker
+ * waiting (a disk, another program) is not read here: it is posted to the slow lane (slow.c)
+ * and merged when the answer is in. */
 #define _GNU_SOURCE
 #include "collect.h"
 #include <arpa/inet.h>
@@ -15,7 +17,6 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
-#include <sys/statvfs.h>
 #include <unistd.h>
 
 #define SECTOR 512
@@ -25,6 +26,12 @@
 static char root[256];
 static char buf[65536];
 static double fixed_dt;
+
+static SlowJob ask;                 /* what the next job of the slow lane is to answer */
+static int n_listed;                /* the mounted file systems now, listed in ask.space */
+static gboolean want_space;         /* ask how full they are */
+static SlowSpace space[SLOW_PATHS]; /* the last answer to that */
+static int n_space;
 
 void collect_set_root(const char *r)
 {
@@ -120,6 +127,23 @@ static gboolean link_name(const char *path, char *name, gsize n, char *full, gsi
         g_strlcpy(full, target, full_n);
     return TRUE;
 }
+
+/* Takes out the entries that were not seen on this pass; TRUE when any went. */
+static gboolean drop_unseen(void *array, int *n, size_t size, size_t seen_at)
+{
+    char *a = array;
+    int kept = 0;
+    for (int i = 0; i < *n; i++)
+        if (*(gboolean *)(a + (size_t)i * size + seen_at)) {
+            if (kept != i)
+                memcpy(a + (size_t)kept * size, a + (size_t)i * size, size);
+            kept++;
+        }
+    gboolean dropped = kept != *n;
+    *n = kept;
+    return dropped;
+}
+#define DROP_UNSEEN(array, n) drop_unseen(array, &(n), sizeof *(array), G_STRUCT_OFFSET(__typeof__(*(array)), seen))
 
 static gboolean due(gint64 *last, int seconds, gint64 now)
 {
@@ -355,11 +379,23 @@ static double temp_of(const Model *m, const char *dev)
     return -1;
 }
 
+static void sensor_set(Sensor *s, double raw)
+{
+    if (s->unit == 'C')
+        s->value = raw > 0 && raw < SENSOR_MAX_MILLI ? raw / 1000 : -1;
+    else
+        s->value = raw;
+}
+
+static void sensors_summary(Model *m, const Config *c);
+
 static void collect_sensors(Model *m, const Config *c, gint64 now, gboolean rates)
 {
     if (due(&m->t_scan, c->sensors_rescan_s, now))
         scan_sensors(m);
     gboolean slow = due(&m->t_dtemp, c->disk_temp_every_s, now);
+    if (slow)
+        ask.n_temps = 0;
     if (due(&m->t_sens, c->sensors_every_s, now) || slow) {
         for (int i = 0; i < m->n_sens; i++) {
             Sensor *s = &m->sens[i];
@@ -370,14 +406,22 @@ static void collect_sensors(Model *m, const Config *c, gint64 now, gboolean rate
                 s->value = -1;
                 continue;
             }
-            double v = rd_num(P("%s", s->path), -1);
-            if (s->unit == 'C')
-                s->value = v > 0 && v < SENSOR_MAX_MILLI ? v / 1000 : -1;
-            else
-                s->value = v;
+            if (s->slow) { /* a drive answers through its own electronics: asked in the slow lane */
+                if (ask.n_temps < SLOW_TEMPS)
+                    g_strlcpy(ask.temp_path[ask.n_temps++], P("%s", s->path), sizeof ask.temp_path[0]);
+                continue;
+            }
+            sensor_set(s, rd_num(P("%s", s->path), -1));
         }
     }
-    /* the CPU's own temperature, then the one the panel shows */
+    sensors_summary(m, c);
+    if (rates)
+        hist_push(&m->h_temp, MAX(m->main_temp, 0));
+}
+
+/* The CPU's own temperature, then the one the panel shows. */
+static void sensors_summary(Model *m, const Config *c)
+{
     double cpu = -1, hottest = -1, sum = 0, named = -1;
     int n = 0;
     for (int i = 0; i < m->n_sens; i++) {
@@ -409,8 +453,6 @@ static void collect_sensors(Model *m, const Config *c, gint64 now, gboolean rate
         m->main_temp = named;
     else
         m->main_temp = m->cpu.temp;
-    if (rates)
-        hist_push(&m->h_temp, MAX(m->main_temp, 0));
 }
 
 /* ------------------------------------------------------------------ graphics */
@@ -483,11 +525,7 @@ static void collect_gpu(Model *m, const Config *c, gint64 now, double dt, gboole
             if (!g->name[0])
                 g_snprintf(g->name, sizeof g->name, "%s graphics", g->vendor);
         }
-        int kept = 0;
-        for (int i = 0; i < m->n_gpu; i++)
-            if (m->gpu[i].seen)
-                m->gpu[kept++] = m->gpu[i];
-        m->n_gpu = kept;
+        DROP_UNSEEN(m->gpu, m->n_gpu);
     }
     for (int i = 0; i < m->n_gpu; i++) {
         Gpu *g = &m->gpu[i];
@@ -504,7 +542,7 @@ static void collect_gpu(Model *m, const Config *c, gint64 now, double dt, gboole
             double busy = rd_num(P("/sys/class/drm/%s/device/gpu_busy_percent", g->id), -1);
             if (busy < 0 && (rd_u64(P("/sys/class/drm/%s/gt/gt0/rc6_residency_ms", g->id), &v) ||
                              rd_u64(P("/sys/class/drm/%s/power/rc6_residency_ms", g->id), &v))) {
-                if (g->primed && dt > 0)
+                if (g->primed && dt > 0 && v >= g->p_rc6)
                     busy = CLAMP(100.0 - (double)(v - g->p_rc6) / (dt * 10), 0, 100);
                 g->p_rc6 = v;
                 g->primed = TRUE;
@@ -568,9 +606,12 @@ static void unescape(char *s)
     *o = '\0';
 }
 
-/* Which file systems of each disk are mounted, how full they are, and the disks' labels. */
-static void collect_mounts(Model *m)
+/* Which file systems of each disk are mounted, how full they are, and the disks' labels. How
+ * full comes from the slow lane: `refresh` asks it again, and so does a mount it has not told of. */
+static void collect_mounts(Model *m, gboolean refresh)
 {
+    gboolean missing = FALSE;
+    n_listed = 0;
     for (int i = 0; i < m->n_disk; i++) {
         m->disk[i].n_mounts = 0;
         m->disk[i].label[0] = '\0';
@@ -596,24 +637,28 @@ static void collect_mounts(Model *m)
                 twice |= !strcmp(d->mounts[k].src, part);
             if (twice)
                 continue;
-            struct statvfs vfs;
             unescape(path);
-            if (statvfs(P("%s", path), &vfs) || !vfs.f_blocks)
+            const char *full = P("%s", path);
+            const SlowSpace *known = NULL;
+            for (int k = 0; k < n_space && !known; k++)
+                if (!strcmp(space[k].path, full))
+                    known = &space[k];
+            if (n_listed < SLOW_PATHS)
+                g_strlcpy(ask.space[n_listed++].path, full, sizeof ask.space[0].path);
+            missing |= !known;
+            if (!known || !known->ok)
                 continue;
             Mount *mt = &d->mounts[d->n_mounts++];
             g_strlcpy(mt->path, path, sizeof mt->path);
             g_strlcpy(mt->fs, fs, sizeof mt->fs);
             g_strlcpy(mt->src, part, sizeof mt->src);
-            mt->total = (guint64)vfs.f_blocks * vfs.f_frsize;
-            /* what `df` calls used: the part root keeps for itself is not free to the user */
-            mt->used = mt->total - (guint64)vfs.f_bfree * vfs.f_frsize;
-            guint64 reach = mt->used + (guint64)vfs.f_bavail * vfs.f_frsize;
-            if (reach && reach < mt->total)
-                mt->total = reach;
+            mt->total = known->total;
+            mt->used = known->used;
         }
         g_strfreev(lines);
         g_free(text);
     }
+    want_space |= refresh || missing;
     DIR *labels = opendir(P("/dev/disk/by-label"));
     struct dirent *e;
     while (labels && (e = readdir(labels))) {
@@ -647,6 +692,16 @@ static void collect_mounts(Model *m)
         else
             g_strlcpy(d->tag, !strcmp(d->bus, "NVMe") ? "NVMe" : !strcmp(d->bus, "SD") ? "SD" : d->rotational ? "HDD" : "SSD",
                       sizeof d->tag);
+    }
+}
+
+static void disk_temps(Model *m)
+{
+    for (int i = 0; i < m->n_disk; i++) {
+        Disk *d = &m->disk[i];
+        d->temp = temp_of(m, d->id);
+        if (d->temp < 0 && d->smart.state > SMART_NONE && d->smart.temp > 0) /* a USB disk has no sensor file of its own */
+            d->temp = d->smart.temp;
     }
 }
 
@@ -690,11 +745,11 @@ static void collect_disks(Model *m, const Config *c, gint64 now, double dt, gboo
             unsigned long long rd = 0, wr = 0, ticks = 0;
             if (slurp(P("/sys/block/%s/stat", id)) > 0 &&
                 sscanf(buf, "%*u %*u %llu %*u %*u %*u %llu %*u %*u %llu", &rd, &wr, &ticks) == 3) {
-                if (d->primed && dt > 0) {
-                    d->read_bps = (double)(rd - d->p_rd) * SECTOR / dt;
-                    d->write_bps = (double)(wr - d->p_wr) * SECTOR / dt;
-                    d->util = CLAMP((double)(ticks - d->p_ticks) / (dt * 10), 0, 100);
-                }
+                /* a counter that stepped back (the disk came back under the same name) is no speed */
+                gboolean forward = d->primed && dt > 0 && rd >= d->p_rd && wr >= d->p_wr && ticks >= d->p_ticks;
+                d->read_bps = forward ? (double)(rd - d->p_rd) * SECTOR / dt : 0;
+                d->write_bps = forward ? (double)(wr - d->p_wr) * SECTOR / dt : 0;
+                d->util = forward ? CLAMP((double)(ticks - d->p_ticks) / (dt * 10), 0, 100) : 0;
                 d->p_rd = rd;
                 d->p_wr = wr;
                 d->p_ticks = ticks;
@@ -707,29 +762,21 @@ static void collect_disks(Model *m, const Config *c, gint64 now, double dt, gboo
         }
         if (dir)
             closedir(dir);
-        int kept = 0;
-        for (int i = 0; i < m->n_disk; i++) {
-            if (m->disk[i].seen)
-                m->disk[kept++] = m->disk[i];
-            else
-                changed = TRUE;
-        }
-        m->n_disk = kept;
+        changed |= DROP_UNSEEN(m->disk, m->n_disk);
         if (changed)
             qsort(m->disk, (size_t)m->n_disk, sizeof(Disk), by_id);
     }
     if (changed || detail || due(&m->t_mounts, c->mounts_every_s, now)) {
         m->t_mounts = now;
-        collect_mounts(m);
+        collect_mounts(m, TRUE);
     }
-    if (detail && c->disk_smart && !root[0] && (changed || due(&m->t_smart, c->smart_every_s, now)))
-        collect_smart(m);
-    for (int i = 0; i < m->n_disk; i++) {
-        Disk *d = &m->disk[i];
-        d->temp = temp_of(m, d->id);
-        if (d->temp < 0 && d->smart > SMART_NONE && d->smart_temp > 0) /* a USB disk has no sensor file of its own */
-            d->temp = d->smart_temp;
-    }
+    /* health: once when a disk appears, so its card is whole the first time it opens, then while it is open */
+    if (!c->disk_smart)
+        for (int i = 0; i < m->n_disk; i++)
+            memset(&m->disk[i].smart, 0, sizeof m->disk[i].smart);
+    else if (!root[0] && (changed || (detail && due(&m->t_smart, c->smart_every_s, now))))
+        ask.smart = TRUE;
+    disk_temps(m);
 }
 
 /* ------------------------------------------------------------------ networks */
@@ -809,16 +856,18 @@ static void collect_nets(Model *m, const Config *c, double dt, gboolean rates, g
         gboolean changed = FALSE;
         for (int i = 0; i < m->n_net; i++)
             m->net[i].seen = FALSE;
-        char *text = NULL;
-        if (g_file_get_contents(P("/proc/net/dev"), &text, NULL, NULL)) {
-            char **lines = g_strsplit(text, "\n", -1);
-            for (char **l = lines; *l; l++) {
-                char *colon = strchr(*l, ':');
+        static char table[16384]; /* its own copy: getting to know a new network reads other files into `buf` */
+        if (slurp(P("/proc/net/dev")) > 0) {
+            g_strlcpy(table, buf, sizeof table);
+            for (char *line = table, *next; line; line = next) {
+                if ((next = strchr(line, '\n')))
+                    *next++ = '\0';
+                char *colon = strchr(line, ':');
                 unsigned long long rx = 0, tx = 0;
                 if (!colon || sscanf(colon + 1, "%llu %*u %*u %*u %*u %*u %*u %*u %llu", &rx, &tx) != 2)
                     continue;
                 *colon = '\0';
-                const char *id = g_strstrip(*l);
+                const char *id = g_strstrip(line);
                 if (config_listed(c->net_ignore, id))
                     continue;
                 int at = model_find(m, K_NET, id);
@@ -843,10 +892,9 @@ static void collect_nets(Model *m, const Config *c, double dt, gboolean rates, g
                     n = &m->net[at];
                 }
                 n->seen = TRUE;
-                if (n->primed && dt > 0) {
-                    n->rx_bps = (double)(rx - n->p_rx) / dt;
-                    n->tx_bps = (double)(tx - n->p_tx) / dt;
-                }
+                gboolean forward = n->primed && dt > 0 && rx >= n->p_rx && tx >= n->p_tx;
+                n->rx_bps = forward ? (double)(rx - n->p_rx) / dt : 0;
+                n->tx_bps = forward ? (double)(tx - n->p_tx) / dt : 0;
                 n->p_rx = n->rx_total = rx;
                 n->p_tx = n->tx_total = tx;
                 n->primed = TRUE;
@@ -854,17 +902,8 @@ static void collect_nets(Model *m, const Config *c, double dt, gboolean rates, g
                 hist_push(&n->h_rx, n->rx_bps);
                 hist_push(&n->h_tx, n->tx_bps);
             }
-            g_strfreev(lines);
-            g_free(text);
         }
-        int kept = 0;
-        for (int i = 0; i < m->n_net; i++) {
-            if (m->net[i].seen)
-                m->net[kept++] = m->net[i];
-            else
-                changed = TRUE;
-        }
-        m->n_net = kept;
+        changed |= DROP_UNSEEN(m->net, m->n_net);
         if (changed)
             qsort(m->net, (size_t)m->n_net, sizeof(Net), by_id);
     }
@@ -1000,11 +1039,7 @@ static void collect_batteries(Model *m, gboolean rates)
     }
     if (dir)
         closedir(dir);
-    int kept = 0;
-    for (int i = 0; i < m->n_bat; i++)
-        if (m->bat[i].seen)
-            m->bat[kept++] = m->bat[i];
-    m->n_bat = kept;
+    DROP_UNSEEN(m->bat, m->n_bat);
 }
 
 /* ------------------------------------------------------------------ bluetooth */
@@ -1048,6 +1083,7 @@ static gboolean bt_bytes(const char *id, guint64 *rx, guint64 *tx)
  * fast it is moving data. */
 static void collect_bt(Model *m, double dt, gboolean rates, gboolean detail)
 {
+    gboolean fresh = FALSE; /* a radio that appeared or was switched on: get to know it at once */
     for (int i = 0; i < m->n_bt; i++) {
         m->bt[i].seen = FALSE;
         m->bt[i].links = 0;
@@ -1073,6 +1109,7 @@ static void collect_bt(Model *m, double dt, gboolean rates, gboolean detail)
             g_strlcpy(m->bt[at].id, names[j], sizeof m->bt[at].id);
         }
         Bt *b = &m->bt[at];
+        gboolean was_on = b->on;
         b->seen = b->on = TRUE;
         DIR *own = opendir(P("/sys/class/bluetooth/%s", b->id));
         while (own && (e = readdir(own)))
@@ -1082,6 +1119,7 @@ static void collect_bt(Model *m, double dt, gboolean rates, gboolean detail)
                 b->on = FALSE;
         if (own)
             closedir(own);
+        fresh |= b->on && !was_on;
         if (rates) {
             guint64 rx = 0, tx = 0;
             b->counted = b->on && bt_bytes(b->id, &rx, &tx);
@@ -1107,13 +1145,9 @@ static void collect_bt(Model *m, double dt, gboolean rates, gboolean detail)
         if (at >= 0)
             m->bt[at].links++;
     }
-    int kept = 0;
-    for (int i = 0; i < m->n_bt; i++)
-        if (m->bt[i].seen)
-            m->bt[kept++] = m->bt[i];
-    m->n_bt = kept;
-    if (detail && !root[0])
-        collect_bluez(m);
+    DROP_UNSEEN(m->bt, m->n_bt);
+    if (!root[0] && m->n_bt && (detail || fresh))
+        ask.bluez = TRUE;
 }
 
 /* ------------------------------------------------------------------ processes */
@@ -1178,35 +1212,109 @@ static void collect_top(Model *m, const Config *c, gint64 now)
 
 /* ------------------------------------------------------------------ all of it */
 
-void collect(Model *m, const Config *c, CollectMode mode)
+gboolean collect_merge(Model *m, const Config *c)
+{
+    static SlowJob got;
+    gboolean changed = FALSE;
+    if (!slow_take(&got))
+        return FALSE;
+    if (got.n_mounts) {
+        changed = got.n_mounts != n_space;
+        for (int i = 0; i < got.n_mounts && !changed; i++)
+            changed = strcmp(got.space[i].path, space[i].path) || got.space[i].total != space[i].total ||
+                      got.space[i].used != space[i].used || got.space[i].ok != space[i].ok;
+        memcpy(space, got.space, sizeof(SlowSpace) * (size_t)got.n_mounts);
+        n_space = got.n_mounts;
+        collect_mounts(m, FALSE);
+    }
+    for (int i = 0; i < got.n_temps; i++)
+        for (int k = 0; k < m->n_sens; k++) {
+            Sensor *s = &m->sens[k];
+            if (!s->slow || strcmp(P("%s", s->path), got.temp_path[i]))
+                continue;
+            double before = s->value;
+            sensor_set(s, got.temp[i]);
+            changed |= before != s->value;
+        }
+    for (int i = 0; got.smart && c->disk_smart && i < got.n_disks; i++) {
+        int at = model_find(m, K_DISK, got.disk[i]);
+        if (at >= 0 && memcmp(&m->disk[at].smart, &got.smart_of[i], sizeof(SmartInfo))) {
+            m->disk[at].smart = got.smart_of[i];
+            changed = TRUE;
+        }
+    }
+    for (int i = 0; got.bluez && i < got.n_bt; i++) {
+        int at = model_find(m, K_BT, got.bt[i]);
+        if (at >= 0 && memcmp(&m->bt[at].info, &got.bt_of[i], sizeof(BtInfo))) {
+            m->bt[at].info = got.bt_of[i];
+            changed = TRUE;
+        }
+    }
+    if (got.n_temps)
+        sensors_summary(m, c);
+    disk_temps(m);
+    if (changed)
+        m->rev++;
+    return changed;
+}
+
+/* Hands the slow lane what this pass found to ask; kept for the next pass while it is busy. */
+static void post(const Model *m)
+{
+    ask.n_mounts = want_space ? n_listed : 0;
+    if (!ask.n_mounts && !ask.n_temps && !ask.smart && !ask.bluez)
+        return;
+    ask.n_disks = m->n_disk;
+    for (int i = 0; i < m->n_disk; i++)
+        g_strlcpy(ask.disk[i], m->disk[i].id, sizeof ask.disk[i]);
+    ask.n_bt = m->n_bt;
+    for (int i = 0; i < m->n_bt; i++)
+        g_strlcpy(ask.bt[i], m->bt[i].id, sizeof ask.bt[i]);
+    if (slow_post(&ask)) {
+        want_space = ask.smart = ask.bluez = FALSE;
+        ask.n_temps = 0;
+    }
+}
+
+void collect(Model *m, const Config *c, CollectMode mode, unsigned focus)
 {
     gint64 now = g_get_monotonic_time();
-    gboolean rates = mode != COLLECT_DETAIL_ONLY, detail = mode != COLLECT_PANEL;
+    gboolean rates = mode != COLLECT_DETAIL_ONLY;
+    if (mode == COLLECT_PANEL)
+        focus = 0;
+#define OPEN(kind) ((focus & FOCUS(kind)) != 0)
+    gboolean top = OPEN(K_CPU) || OPEN(K_MEM);
     double dt = 0;
     if (rates) {
         dt = fixed_dt > 0 ? fixed_dt : m->t_prev ? (double)(now - m->t_prev) / USEC : 0;
         m->t_prev = now;
         m->tick++;
     }
-    if (!detail && m->proc_prev) { /* the popup closed: forget the processes */
+    collect_merge(m, c);
+    if (!top && m->proc_prev) { /* their card closed: forget the processes */
         g_hash_table_destroy(m->proc_prev);
         m->proc_prev = NULL;
         m->t_top = 0;
         m->n_top = 0;
-        m->t_smart = 0;
     }
-    collect_cpu(m, rates, detail);
+    if (!OPEN(K_DISK))
+        m->t_smart = 0; /* the next time a disk's card opens, its health is asked at once */
+    collect_cpu(m, rates, OPEN(K_CPU));
     if (rates)
         collect_mem(m);
     collect_sensors(m, c, now, rates);
     collect_gpu(m, c, now, dt, rates);
-    collect_disks(m, c, now, dt, rates, detail);
-    collect_nets(m, c, dt, rates, detail);
-    if (detail || due(&m->t_bat, c->battery_every_s, now))
+    collect_disks(m, c, now, dt, rates, OPEN(K_DISK));
+    collect_nets(m, c, dt, rates, OPEN(K_NET));
+    if (OPEN(K_BAT) || due(&m->t_bat, c->battery_every_s, now))
         collect_batteries(m, rates);
-    collect_bt(m, dt, rates, detail);
-    if (detail)
+    collect_bt(m, dt, rates, OPEN(K_BT));
+    if (top)
         collect_top(m, c, now);
+#undef OPEN
+    post(m);
+    collect_merge(m, c); /* without a worker thread the job has run by now */
+    m->rev++;
 }
 
 int model_count(const Model *m, Kind kind)
@@ -1283,8 +1391,8 @@ void model_dump(const Model *m, const Config *c, GString *o)
                                "\ndisk.%s.read_bps=%.0f\ndisk.%s.write_bps=%.0f\ndisk.%s.temp=%.1f\ndisk.%s.pct=%.1f\ndisk.%s.visible=%d\n",
                                d->id, d->model, d->id, d->tag, d->id, d->bus, d->id, d->size, d->id, d->read_bps, d->id, d->write_bps,
                                d->id, d->temp, d->id, d->pct, d->id, model_visible(m, c, K_DISK, i));
-        if (d->smart != SMART_UNKNOWN)
-            g_string_append_printf(o, "disk.%s.smart=%d bad=%" G_GINT64_FORMAT " hours=%.0f\n", d->id, d->smart, d->smart_bad, d->smart_hours);
+        if (d->smart.state != SMART_UNKNOWN)
+            g_string_append_printf(o, "disk.%s.smart=%d bad=%" G_GINT64_FORMAT " hours=%.0f\n", d->id, d->smart.state, d->smart.bad, d->smart.hours);
         for (int k = 0; k < d->n_mounts; k++)
             g_string_append_printf(o, "disk.%s.mount%d=%s %s %s\n", d->id, k, d->mounts[k].src, d->mounts[k].path, d->mounts[k].fs);
     }

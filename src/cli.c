@@ -15,11 +15,13 @@ static const char *HELP =
     "  mystats --render-panel FILE.png    the panel strip\n"
     "  mystats --render-popup KIND FILE.png   the popup of cpu, gpu, memory, disk, network, bluetooth,\n"
     "                                     battery, sensors or all\n"
+    "  mystats --show                     show MyStats on the panel for this login (when Launch at login is off)\n"
     "  mystats --version\n\n"
     "options: --settings FILE (default ~/.config/mystats/settings.ini), --height PX (24), --max-width PX (0 = any),\n"
     "         --samples N (2),\n"
     "         --wait MS between samples (1000), --theme dark|light, --root DIR and --root2 DIR (read /proc and\n"
-    "         /sys under DIR; the second sample under the second), --dt SECONDS (taken as the time between samples)\n";
+    "         /sys under DIR; the second sample under the second), --dt SECONDS (taken as the time between samples),\n"
+    "         --background (ask the slow questions in a worker thread, as the panel plugin does)\n";
 
 static void devices(const Model *m, const Config *c)
 {
@@ -48,16 +50,24 @@ static void devices(const Model *m, const Config *c)
         }
 }
 
+static void nothing(gpointer unused)
+{
+}
+
 int main(int argc, char **argv)
 {
     const char *action = NULL, *file = NULL, *kind_name = "all", *root = NULL, *root2 = NULL, *theme = "dark";
     char *settings = config_path();
     int height = 24, samples = 2, wait_ms = 1000, max_width = 0;
     double dt = 0;
+    gboolean in_background = FALSE;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *next = i + 1 < argc ? argv[i + 1] : NULL;
         if (!strcmp(a, "--version")) {
             puts(MYSTATS_VERSION);
+            return 0;
+        } else if (!strcmp(a, "--show")) {
+            session_start(); /* the plugin watches for it */
             return 0;
         } else if (!strcmp(a, "--help") || !strcmp(a, "-h")) {
             fputs(HELP, stdout);
@@ -88,6 +98,9 @@ int main(int argc, char **argv)
             root = argv[++i];
         } else if (!strcmp(a, "--root2") && next) {
             root2 = argv[++i];
+        } else if (!strcmp(a, "--background")) {
+            in_background = TRUE;
+            slow_background(nothing, NULL);
         } else if (!strcmp(a, "--dt") && next) {
             dt = g_ascii_strtod(argv[++i], NULL);
         } else {
@@ -125,7 +138,11 @@ int main(int argc, char **argv)
             if (root2)
                 collect_set_root(root2);
         }
-        collect(&m, &c, COLLECT_ALL);
+        collect(&m, &c, COLLECT_ALL, FOCUS_ALL);
+        if (in_background) { /* as the panel plugin does it: the slow questions in their own thread */
+            slow_wait();
+            collect_merge(&m, &c);
+        }
     }
 
     if (!strcmp(action, "--dump")) {

@@ -73,6 +73,15 @@ typedef struct {
 
 typedef enum { SMART_UNKNOWN, SMART_NONE, SMART_GOOD, SMART_WORN, SMART_FAILING } Smart;
 
+/* What a disk says of its own health; WORN = healthy by its own word, with bad sectors. */
+typedef struct {
+    Smart state;
+    gint64 bad;
+    int attrs;
+    double hours, temp;
+    char test[24];
+} SmartInfo;
+
 typedef struct {
     char id[32], model[64], label[40], tag[10], bus[8];
     gboolean removable, rotational, seen, primed;
@@ -80,11 +89,7 @@ typedef struct {
     double read_bps, write_bps, util, temp, pct; /* temp, pct < 0 = unknown */
     Mount mounts[MAX_MOUNTS];
     int n_mounts;
-    Smart smart; /* what the disk says of its own health; WORN = healthy by its own word, with bad sectors */
-    gint64 smart_bad;
-    int smart_attrs;
-    double smart_hours, smart_temp;
-    char smart_test[24];
+    SmartInfo smart;
     Hist h_read, h_write;
 } Disk;
 
@@ -125,16 +130,23 @@ typedef struct {
     int battery; /* percent, < 0 = not told */
 } BtDev;
 
+/* What the Bluetooth service tells of a radio. */
 typedef struct {
-    char id[16], name[64], address[20];
-    gboolean on, seen, discovering;
+    char name[64], address[20];
+    gboolean discovering;
+    BtDev dev[MAX_BTDEV];
+    int n_dev;
+} BtInfo;
+
+typedef struct {
+    char id[16];
+    gboolean on, seen;
     int links; /* connections the radio holds now */
     gboolean primed, counted; /* counted: the radio told its byte counters */
     guint64 p_rx, p_tx, rx_total, tx_total;
     double rx_bps, tx_bps;
     Hist h_rx, h_tx;
-    BtDev dev[MAX_BTDEV];
-    int n_dev;
+    BtInfo info;
 } Bt;
 
 typedef struct {
@@ -169,6 +181,7 @@ typedef struct {
     GHashTable *proc_prev;
     gint64 t_prev, t_sens, t_scan, t_mounts, t_bat, t_dtemp, t_gpu, t_top, t_smart;
     guint64 tick;
+    guint64 rev; /* goes up whenever the model changes: what was laid out for one rev holds for it */
 } Model;
 
 #endif

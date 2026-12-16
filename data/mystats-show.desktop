@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=MyStats
+Comment=Show MyStats on the panel (for when Launch at login is off)
+Exec=@BIN@/mystats --show
+Icon=utilities-system-monitor
+Categories=System;Monitor;

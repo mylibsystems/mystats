@@ -8,6 +8,7 @@ const char *const KIND_NAMES[K_COUNT] = {"cpu", "gpu", "memory", "disk", "networ
 /* The one list of settings and their defaults. `mystats --defaults` prints it and the settings
  * window's test holds that it has a row for each. */
 const ConfigDefault CONFIG_DEFAULTS[] = {
+    {"general", "autostart", "true"},
     {"general", "interval_s", "2"},
     {"general", "history", "60"},
     {"general", "theme", "auto"},
@@ -130,6 +131,7 @@ void config_load(Config *c, const char *path)
         g_key_file_free(file);
         file = NULL;
     }
+    c->autostart = flag("general", "autostart");
     c->interval_s = num("general", "interval_s", 1, 60);
     c->history = num("general", "history", 10, HIST_MAX);
     c->byte_base = num("general", "byte_base", 1000, 1024) == 1000 ? 1000 : 1024;
@@ -219,11 +221,46 @@ gboolean config_listed(const char *list, const char *name)
 gboolean config_hidden(const Config *c, Kind kind, const char *id)
 {
     char want[80];
-    g_snprintf(want, sizeof want, "%s:%s", KIND_NAMES[kind], id);
-    char **all = g_strsplit(c->hidden, ";", -1);
-    gboolean found = FALSE;
-    for (char **e = all; *e && !found; e++)
-        found = !strcmp(g_strstrip(*e), want);
-    g_strfreev(all);
-    return found;
+    if (!c->hidden[0])
+        return FALSE;
+    gsize n = (gsize)g_snprintf(want, sizeof want, "%s:%s", KIND_NAMES[kind], id);
+    for (const char *p = c->hidden; p;) {
+        while (*p == ' ' || *p == ';')
+            p++;
+        const char *end = strchr(p, ';');
+        gsize len = end ? (gsize)(end - p) : strlen(p);
+        while (len && p[len - 1] == ' ')
+            len--;
+        if (len == n && !strncmp(p, want, n))
+            return TRUE;
+        p = end;
+    }
+    return FALSE;
+}
+
+static const char *session_id(void)
+{
+    const char *id = g_getenv("XDG_SESSION_ID");
+    return id && *id ? id : "session";
+}
+
+char *session_note_path(void)
+{
+    return g_build_filename(g_get_user_runtime_dir(), "mystats-started", NULL);
+}
+
+gboolean session_started(void)
+{
+    char *path = session_note_path(), *text = NULL;
+    gboolean yes = g_file_get_contents(path, &text, NULL, NULL) && !strcmp(g_strstrip(text), session_id());
+    g_free(text);
+    g_free(path);
+    return yes;
+}
+
+void session_start(void)
+{
+    char *path = session_note_path();
+    g_file_set_contents(path, session_id(), -1, NULL);
+    g_free(path);
 }

@@ -21,9 +21,11 @@ typedef struct {
     Model m;
     Config cfg;
     char *settings;
-    GFileMonitor *watch;
+    GFileMonitor *watch, *start_watch;
     guint timer;
-    int size, width, open_kind, popup_w, popup_h;
+    gboolean started, asleep; /* asleep: Launch at login is off and nobody started it in this session */
+    int size, width, painted, limit, open_kind, popup_w, popup_h;
+    guint signature;
     char open_id[32];
     Item items[MAX_ITEMS];
     int n_items;
@@ -62,7 +64,7 @@ static double max_width(App *a)
     GdkDisplay *display = gtk_widget_get_display(a->area);
     GdkMonitor *monitor = win ? gdk_display_get_monitor_at_window(display, win) : gdk_display_get_primary_monitor(display);
     GdkRectangle whole;
-    if (!monitor)
+    if (!monitor) /* no screen at this moment (the session is going): any width */
         return 0;
     gdk_monitor_get_geometry(monitor, &whole);
     return whole.width * a->cfg.max_width_pct / 100.0;
@@ -80,6 +82,14 @@ static void popup_hide(App *a)
     gtk_widget_queue_draw(a->area);
 }
 
+static gboolean work_area(GdkWindow *win, GdkRectangle *area)
+{
+    GdkMonitor *monitor = win ? gdk_display_get_monitor_at_window(gdk_window_get_display(win), win) : NULL;
+    if (monitor)
+        gdk_monitor_get_workarea(monitor, area);
+    return monitor != NULL;
+}
+
 /* Sizes the popup to its cards and puts it under (or over) the device it belongs to. */
 static void popup_place(App *a)
 {
@@ -87,7 +97,8 @@ static void popup_place(App *a)
     if (!win)
         return;
     GdkRectangle area;
-    gdk_monitor_get_workarea(gdk_display_get_monitor_at_window(gdk_window_get_display(win), win), &area);
+    if (!work_area(win, &area))
+        return;
     double w = 0, h = 0;
     draw_popup(NULL, &a->m, &a->cfg, dark(a), a->open_kind, a->open_id, area.height - 2 * POPUP_MARGIN, &w, &h, NULL);
     if (w < 1 || h < 1) { /* the device is gone and none of its kind is left */
@@ -115,26 +126,51 @@ static void popup_place(App *a)
     gtk_widget_queue_draw(a->popup_area);
 }
 
-/* After a pass of the collector or a change of the settings: the strip's width, then repaint. */
-static void refresh(App *a)
+/* After a pass of the collector or a change of the settings: repaint. The strip is measured
+ * again (which lays it out up to five times to find how tight it must be) only when that could
+ * give another answer: `relayout`, another set of devices, another screen, or a paint that
+ * came out at another width than the one it was given. */
+static void refresh(App *a, gboolean relayout)
 {
-    int width = (int)draw_panel(draw_scratch(), &a->m, &a->cfg, a->size, panel_fg(a), max_width(a), a->items, &a->n_items, -1, NULL);
-    width = MAX(width, 1);
-    if (width != a->width) {
-        a->width = width;
-        gtk_widget_set_size_request(a->area, a->width, a->size);
+    if (a->asleep)
+        return;
+    guint signature = draw_panel_signature(&a->m, &a->cfg);
+    int limit = (int)max_width(a);
+    if (relayout || signature != a->signature || limit != a->limit || a->painted != a->width) {
+        int width = (int)draw_panel(draw_scratch(), &a->m, &a->cfg, a->size, panel_fg(a), limit, a->items, &a->n_items, -1, NULL);
+        a->signature = signature;
+        a->limit = limit;
+        a->painted = width = MAX(width, 1);
+        if (width != a->width) {
+            a->width = width;
+            gtk_widget_set_size_request(a->area, a->width, a->size);
+        }
     }
     gtk_widget_queue_draw(a->area);
     if (popup_open(a))
         popup_place(a);
 }
 
+/* Whose extras the collector reads: the kind whose popup is open, every kind when it shows all. */
+static unsigned focus(App *a)
+{
+    return !strcmp(a->cfg.popup, "combined") || a->open_kind < 0 ? FOCUS_ALL : FOCUS(a->open_kind);
+}
+
 static gboolean tick(gpointer data)
 {
     App *a = data;
-    collect(&a->m, &a->cfg, popup_open(a) ? COLLECT_ALL : COLLECT_PANEL);
-    refresh(a);
+    collect(&a->m, &a->cfg, popup_open(a) ? COLLECT_ALL : COLLECT_PANEL, focus(a));
+    refresh(a, FALSE);
     return G_SOURCE_CONTINUE;
+}
+
+/* The slow lane has answered (how full a disk is, its health, who is on Bluetooth). */
+static void slow_done(gpointer data)
+{
+    App *a = data;
+    if (!a->asleep && collect_merge(&a->m, &a->cfg))
+        refresh(a, FALSE);
 }
 
 static void open_settings(App *a)
@@ -151,7 +187,8 @@ static gboolean popup_draw(GtkWidget *w, cairo_t *cr, App *a)
     cairo_paint(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
     GdkRectangle area;
-    gdk_monitor_get_workarea(gdk_display_get_monitor_at_window(gtk_widget_get_display(w), gtk_widget_get_window(w)), &area);
+    if (!work_area(gtk_widget_get_window(w), &area))
+        return TRUE;
     draw_popup(cr, &a->m, &a->cfg, dark(a), a->open_kind, a->open_id, area.height - 2 * POPUP_MARGIN, NULL, NULL, &a->gear);
     return TRUE;
 }
@@ -208,7 +245,7 @@ static void popup_show(App *a, const Item *item)
     }
     a->open_kind = item->kind;
     g_strlcpy(a->open_id, item->id, sizeof a->open_id);
-    collect(&a->m, &a->cfg, COLLECT_DETAIL_ONLY);
+    collect(&a->m, &a->cfg, COLLECT_DETAIL_ONLY, focus(a));
     a->popup_w = a->popup_h = 0;
     gtk_widget_realize(a->popup);
     popup_place(a);
@@ -222,8 +259,9 @@ static gboolean area_draw(GtkWidget *w, cairo_t *cr, App *a)
 {
     /* centred when the panel gives more height than was asked for */
     cairo_translate(cr, 0, MAX((gtk_widget_get_allocated_height(w) - a->size) / 2, 0));
-    draw_panel(cr, &a->m, &a->cfg, a->size, panel_fg(a), max_width(a), a->items, &a->n_items, popup_open(a) ? a->open_kind : -1,
-               popup_open(a) ? a->open_id : NULL);
+    double width = draw_panel(cr, &a->m, &a->cfg, a->size, panel_fg(a), a->limit, a->items, &a->n_items,
+                              popup_open(a) ? a->open_kind : -1, popup_open(a) ? a->open_id : NULL);
+    a->painted = MAX((int)width, 1);
     return FALSE;
 }
 
@@ -262,12 +300,23 @@ static void load_settings(App *a)
         draw_set_font(system_font);
     }
     g_free(system_font);
-    if (a->timer && before != a->cfg.interval_s) {
+    /* Launch at login: off keeps it off the panel, and doing nothing, until it is started by hand
+     * (`mystats --show`, MyStats in the applications menu). Once shown it stays for the session. */
+    gboolean shown = !a->asleep && a->started;
+    a->asleep = !shown && !a->cfg.autostart && !session_started();
+    a->started = TRUE;
+    if (!a->asleep)
+        session_start();
+    if (a->timer && (before != a->cfg.interval_s || a->asleep)) {
         g_source_remove(a->timer);
         a->timer = 0;
     }
-    if (!a->timer)
+    if (!a->timer && !a->asleep)
         a->timer = g_timeout_add_seconds((guint)a->cfg.interval_s, tick, a);
+    if (!a->asleep && !gtk_widget_get_visible(a->area)) {
+        collect(&a->m, &a->cfg, COLLECT_PANEL, 0);
+        gtk_widget_show(a->area);
+    }
 }
 
 static void settings_changed(GFileMonitor *mon, GFile *f, GFile *other, GFileMonitorEvent event, App *a)
@@ -276,14 +325,23 @@ static void settings_changed(GFileMonitor *mon, GFile *f, GFile *other, GFileMon
         return; /* wait until the writer is done */
     load_settings(a);
     a->m.t_sens = a->m.t_mounts = a->m.t_bat = 0;
-    refresh(a);
+    a->m.rev++;
+    refresh(a, TRUE);
+}
+
+static void start_noted(GFileMonitor *mon, GFile *f, GFile *other, GFileMonitorEvent event, App *a)
+{
+    if (a->asleep && session_started()) {
+        load_settings(a);
+        refresh(a, TRUE);
+    }
 }
 
 static gboolean size_changed(XfcePanelPlugin *plugin, gint size, App *a)
 {
     a->size = size / (int)MAX(xfce_panel_plugin_get_nrows(plugin), 1);
     a->width = 0;
-    refresh(a);
+    refresh(a, TRUE);
     return TRUE;
 }
 
@@ -301,10 +359,13 @@ static void about(XfcePanelPlugin *plugin, App *a)
 
 static void free_data(XfcePanelPlugin *plugin, App *a)
 {
+    slow_background(NULL, NULL);
     if (a->timer)
         g_source_remove(a->timer);
     if (a->watch)
         g_object_unref(a->watch);
+    if (a->start_watch)
+        g_object_unref(a->start_watch);
     if (a->popup)
         gtk_widget_destroy(a->popup);
     if (a->m.proc_prev)
@@ -334,16 +395,21 @@ static void construct(XfcePanelPlugin *plugin)
     xfce_panel_plugin_menu_show_configure(plugin);
     xfce_panel_plugin_menu_show_about(plugin);
 
-    load_settings(a);
+    slow_background(slow_done, a);
+    load_settings(a); /* reads once and shows the strip, unless Launch at login is off */
     GFile *file = g_file_new_for_path(a->settings);
     a->watch = g_file_monitor_file(file, G_FILE_MONITOR_NONE, NULL, NULL);
     g_object_unref(file);
     if (a->watch)
         g_signal_connect(a->watch, "changed", G_CALLBACK(settings_changed), a);
-
-    collect(&a->m, &a->cfg, COLLECT_PANEL);
-    gtk_widget_show(a->area);
-    refresh(a);
+    char *note = session_note_path();
+    file = g_file_new_for_path(note);
+    a->start_watch = g_file_monitor_file(file, G_FILE_MONITOR_NONE, NULL, NULL);
+    g_object_unref(file);
+    g_free(note);
+    if (a->start_watch)
+        g_signal_connect(a->start_watch, "changed", G_CALLBACK(start_noted), a);
+    refresh(a, TRUE);
 }
 
 XFCE_PANEL_PLUGIN_REGISTER(construct);

@@ -34,13 +34,14 @@ class Machine(unittest.TestCase):
         fixture.build(self.first, **(first or {}))
         fixture.build(self.second, later=True, **(second if second is not None else first or {}))
 
-    def run_cli(self, *args, check=True):
-        return subprocess.run([CLI, "--settings", self.settings, "--root", self.first, "--root2", self.second,
+    def run_cli(self, *args, check=True, swap=False):
+        first, second = (self.second, self.first) if swap else (self.first, self.second)  # swap: time runs back
+        return subprocess.run([CLI, "--settings", self.settings, "--root", first, "--root2", second,
                                "--dt", "2", "--wait", "0", *args], capture_output=True, text=True, check=check)
 
-    def dump(self):
+    def dump(self, *args, swap=False):
         out = {}
-        for line in self.run_cli("--dump").stdout.splitlines():
+        for line in self.run_cli(*args, "--dump", swap=swap).stdout.splitlines():
             key, _, value = line.partition("=")
             out[key] = value
         return out
@@ -169,6 +170,33 @@ class CollectTest(Machine):
         self.assertEqual((d["bluetooth.hci0.on"], d["bluetooth.hci0.visible"]), ("0", "0"))
         self.set(bluetooth={"show_off": "true"})
         self.assertEqual(self.dump()["bluetooth.hci0.visible"], "1")
+
+    def test_the_slow_questions_answer_the_same_from_their_own_thread(self):
+        """The panel plugin asks how full the disks are and how warm the drives are in a worker
+        thread, so a disk that hangs cannot stall the panel: the answers must be the same."""
+        self.machine()
+        inline = self.dump()
+        threaded = self.dump("--background")
+        self.assertEqual(threaded, inline)
+        self.assertEqual((inline["disk.sda.pct"] != "-1.0", inline["disk.sda.temp"]), (True, "33.0"))
+
+    def test_a_counter_that_steps_back_is_no_speed(self):
+        """A disk or a network that comes back under the same name starts counting at zero: that
+        is no transfer, and must not show as an absurd speed."""
+        self.machine()
+        d = self.dump(swap=True)
+        for key in ("disk.sda.read_bps", "disk.sda.write_bps", "network.eth0.rx_bps", "network.eth0.tx_bps",
+                    "bluetooth.hci0.rx_bps"):
+            self.assertEqual(d[key], "0", key)
+
+    def test_launch_at_login_is_a_setting_and_a_command_starts_it_by_hand(self):
+        self.assertEqual(ui.defaults()["general"]["autostart"], "true")
+        runtime = os.path.join(self.tmp.name, "run")
+        os.makedirs(runtime)
+        env = dict(os.environ, XDG_RUNTIME_DIR=runtime, XDG_SESSION_ID="7")
+        subprocess.run([CLI, "--show"], check=True, env=env)
+        with open(os.path.join(runtime, "mystats-started")) as f:
+            self.assertEqual(f.read(), "7")
 
     def test_the_battery(self):
         self.machine()

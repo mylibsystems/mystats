@@ -87,7 +87,7 @@ whenever it changes. `mystats --defaults` prints every key with its default.
 
 | Section | Keys |
 |---|---|
-| `general` | `interval_s` (2), `history` (points in a chart, 60), `theme` (auto, dark, light), `popup` (device, kind, combined), `order` (the kinds from left to right), `font`, `byte_base` (1024, 1000) |
+| `general` | `autostart` (Launch at login, true; false keeps it off the panel after a login until `mystats --show` or MyStats in the applications menu starts it), `interval_s` (2), `history` (points in a chart, 60), `theme` (auto, dark, light), `popup` (device, kind, combined), `order` (the kinds from left to right), `font`, `byte_base` (1024, 1000) |
 | `panel` | `max_width_percent` (35), `spacing_px`, `chart_width_px`, `bar_width_px`, `label_size_percent`, `value_size_percent` |
 | `popup` | `card_width_px` (300), `chart_height_px`, `top_processes` (5) |
 | `cpu`, `gpu`, `memory`, `disk`, `network`, `bluetooth`, `battery`, `sensors` | `enabled`, `widgets` (in the order drawn: `icon`, `label`, `mini`, `line_chart`, `bar_chart`, `pie_chart`, `speed`, `battery`) |
@@ -107,8 +107,7 @@ whenever it changes. `mystats --defaults` prints every key with its default.
 |---|---|---|
 | Model | `src/model.h` | every device and its history; knows nothing of GTK |
 | Collector | `src/collect.c` | fills the model from `/proc` and `/sys` |
-| Disk health | `src/smart.c` | SMART, asked from the system's disk service (UDisks2) over D-Bus |
-| Bluetooth | `src/bluez.c` | the known and connected devices, asked from BlueZ over D-Bus |
+| Slow lane | `src/slow.c` | what waits for a device or another program, in one worker thread so the panel never stalls: how full the file systems are, the drives' temperatures, SMART (from UDisks2 over D-Bus), the Bluetooth devices (from BlueZ over D-Bus) |
 | Settings | `src/config.c` | the one list of settings and defaults; reads the ini file |
 | Drawing | `src/draw.c` | the panel strip and the popup cards, cairo and pango only |
 | Plugin | `src/plugin.c` | the Xfce panel plugin: one strip, one timer, one popup window |

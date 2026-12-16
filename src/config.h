@@ -13,6 +13,7 @@ typedef struct {
 } ConfigDefault;
 
 typedef struct {
+    gboolean autostart; /* shown from the login on; off: only once it is started by hand */
     int interval_s, history, byte_base;
     char theme[8], popup[10], font[64];
     Kind order[K_COUNT];
@@ -35,6 +36,11 @@ extern const int CONFIG_DEFAULTS_N;
 
 char *config_path(void);                          /* newly allocated */
 void config_load(Config *c, const char *path);    /* a missing file or key reads as its default */
+/* With [general] autostart off the strip is shown only in a login session in which it was started
+ * by hand. That is a note in the session's runtime folder, gone with the session. */
+char *session_note_path(void); /* newly allocated */
+gboolean session_started(void);
+void session_start(void);
 gboolean config_hidden(const Config *c, Kind kind, const char *id);
 gboolean config_listed(const char *list, const char *name); /* name starts with an entry of "a;b;c" */
 

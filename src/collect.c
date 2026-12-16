@@ -1,0 +1,1199 @@
+/* MyStats: reads the computer. Everything comes from /proc and /sys with plain read() calls:
+ * no process is started, no library is asked, no file is kept open. Devices are found again on
+ * every pass, so a disk or a network that appears or goes is in the model one tick later. */
+#define _GNU_SOURCE
+#include "collect.h"
+#include <arpa/inet.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <linux/wireless.h>
+#include <netinet/in.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+
+#define SECTOR 512
+#define USEC 1000000
+#define SENSOR_MAX_MILLI 125000 /* a thermal zone with nothing behind it reads 127 °C */
+
+static char root[256];
+static char buf[65536];
+static double fixed_dt;
+
+void collect_set_root(const char *r)
+{
+    g_strlcpy(root, r ? r : "", sizeof root);
+}
+
+void collect_set_dt(double seconds)
+{
+    fixed_dt = seconds;
+}
+
+/* A path under the root, in one of a few rotating buffers. */
+static const char *P(const char *fmt, ...)
+{
+    static char paths[6][512];
+    static int at;
+    char *p = paths[at = (at + 1) % 6];
+    int n = g_snprintf(p, 512, "%s", root);
+    va_list ap;
+    va_start(ap, fmt);
+    g_vsnprintf(p + n, 512 - n, fmt, ap);
+    va_end(ap);
+    return p;
+}
+
+/* The file into `buf`, without its trailing newline; its length, or -1. */
+static int slurp(const char *path)
+{
+    buf[0] = '\0';
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    size_t len = 0;
+    ssize_t r = 0;
+    while (len < sizeof buf - 1 && (r = read(fd, buf + len, sizeof buf - 1 - len)) > 0)
+        len += (size_t)r;
+    close(fd);
+    if (r < 0 && len == 0)
+        return -1;
+    buf[len] = '\0';
+    while (len && (buf[len - 1] == '\n' || buf[len - 1] == ' '))
+        buf[--len] = '\0';
+    return (int)len;
+}
+
+static gboolean rd_u64(const char *path, guint64 *v)
+{
+    char *end;
+    if (slurp(path) <= 0)
+        return FALSE;
+    guint64 x = g_ascii_strtoull(buf, &end, 10);
+    if (end == buf)
+        return FALSE;
+    *v = x;
+    return TRUE;
+}
+
+static double rd_num(const char *path, double fallback)
+{
+    char *end;
+    if (slurp(path) <= 0)
+        return fallback;
+    double x = g_ascii_strtod(buf, &end);
+    return end == buf ? fallback : x;
+}
+
+static gboolean rd_str(const char *path, char *out, gsize n)
+{
+    if (slurp(path) < 0)
+        return FALSE;
+    g_strlcpy(out, buf, n);
+    g_strstrip(out);
+    return TRUE;
+}
+
+static gboolean exists(const char *path)
+{
+    return access(path, F_OK) == 0;
+}
+
+/* The last part of what a link points to ("../../sda3" -> "sda3"); the whole target in `full`. */
+static gboolean link_name(const char *path, char *name, gsize n, char *full, gsize full_n)
+{
+    char target[512];
+    ssize_t len = readlink(path, target, sizeof target - 1);
+    if (len <= 0)
+        return FALSE;
+    target[len] = '\0';
+    const char *slash = strrchr(target, '/');
+    if (name)
+        g_strlcpy(name, slash ? slash + 1 : target, n);
+    if (full)
+        g_strlcpy(full, target, full_n);
+    return TRUE;
+}
+
+static gboolean due(gint64 *last, int seconds, gint64 now)
+{
+    if (*last && now - *last < (gint64)seconds * USEC - USEC / 4)
+        return FALSE;
+    *last = now;
+    return TRUE;
+}
+
+/* ------------------------------------------------------------------ CPU */
+
+static void collect_cpu(Model *m, gboolean rates, gboolean detail)
+{
+    Cpu *c = &m->cpu;
+    if (rates && slurp(P("/proc/stat")) > 0) {
+        char *line = buf;
+        int cores = 0;
+        while (line && !strncmp(line, "cpu", 3)) {
+            char *next = strchr(line, '\n');
+            unsigned long long u, n, s, i, w = 0, q = 0, sq = 0, st = 0;
+            const char *p = line + 3;
+            int index = *p == ' ' ? -1 : atoi(p);
+            while (*p && *p != ' ')
+                p++;
+            if (index < MAX_CORES && sscanf(p, "%llu %llu %llu %llu %llu %llu %llu %llu", &u, &n, &s, &i, &w, &q, &sq, &st) >= 4) {
+                guint64 idle = i + w, tot = u + n + s + i + w + q + sq + st;
+                int k = index + 1; /* 0 is the sum of all */
+                guint64 dt = tot - c->p_tot[k], di = idle - c->p_idle[k];
+                double pct = c->p_tot[k] && dt ? 100.0 * (double)(dt - MIN(di, dt)) / (double)dt : 0;
+                if (k == 0) {
+                    c->total = pct;
+                    if (c->p_tot[0] && dt) {
+                        c->user = 100.0 * (double)(u + n - c->p_user) / (double)dt;
+                        c->sys = 100.0 * (double)(s + q + sq - c->p_sys) / (double)dt;
+                        c->iowait = 100.0 * (double)(w - c->p_iow) / (double)dt;
+                    }
+                    c->p_user = u + n;
+                    c->p_sys = s + q + sq;
+                    c->p_iow = w;
+                } else {
+                    c->core[index] = pct;
+                    cores = MAX(cores, index + 1);
+                }
+                c->p_tot[k] = tot;
+                c->p_idle[k] = idle;
+            }
+            line = next ? next + 1 : NULL;
+        }
+        c->cores = cores;
+        hist_push(&c->h_total, c->total);
+        hist_push(&c->h_sys, c->sys);
+        if (slurp(P("/proc/loadavg")) > 0)
+            sscanf(buf, "%lf %lf %lf", &c->load[0], &c->load[1], &c->load[2]);
+    }
+    if (!c->model[0]) {
+        g_strlcpy(c->model, "CPU", sizeof c->model);
+        if (slurp(P("/proc/cpuinfo")) > 0) {
+            char *p = strstr(buf, "model name");
+            if (p && (p = strchr(p, ':'))) {
+                char *end = strchr(p, '\n');
+                if (end)
+                    *end = '\0';
+                /* "Intel(R) Core(TM) i7-3840QM CPU @ 2.80GHz" -> "Intel Core i7-3840QM" */
+                GString *name = g_string_new(p + 1);
+                const char *noise[] = {"(R)", "(TM)", "(tm)", " CPU", " Processor"};
+                for (guint i = 0; i < G_N_ELEMENTS(noise); i++)
+                    g_string_replace(name, noise[i], "", 0);
+                char *at = strstr(name->str, " @");
+                if (at)
+                    g_string_truncate(name, (gsize)(at - name->str));
+                g_strlcpy(c->model, g_strstrip(name->str), sizeof c->model);
+                g_string_free(name, TRUE);
+            }
+        }
+        c->mhz_max = rd_num(P("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"), 0) / 1000;
+    }
+    if (detail) {
+        double sum = 0;
+        int n = 0;
+        for (int i = 0; i < c->cores; i++) {
+            double khz = rd_num(P("/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", i), 0);
+            if (khz > 0) {
+                sum += khz / 1000;
+                n++;
+            }
+        }
+        c->mhz = n ? sum / n : 0;
+        c->uptime = rd_num(P("/proc/uptime"), 0);
+    }
+}
+
+/* ------------------------------------------------------------------ memory */
+
+static guint64 meminfo(const char *key)
+{
+    gsize n = strlen(key);
+    const char *p = buf;
+    while (p) {
+        if (!strncmp(p, key, n) && p[n] == ':')
+            return g_ascii_strtoull(p + n + 1, NULL, 10) * 1024;
+        p = strchr(p, '\n');
+        if (p)
+            p++;
+    }
+    return 0;
+}
+
+static void collect_mem(Model *m)
+{
+    Mem *e = &m->mem;
+    if (slurp(P("/proc/meminfo")) <= 0)
+        return;
+    guint64 avail = meminfo("MemAvailable"), buffers = meminfo("Buffers"), cached = meminfo("Cached"),
+            reclaim = meminfo("SReclaimable"), shmem = meminfo("Shmem"), swap_free = meminfo("SwapFree");
+    e->total = meminfo("MemTotal");
+    e->free = meminfo("MemFree");
+    e->swap_total = meminfo("SwapTotal");
+    e->swap_used = e->swap_total - MIN(swap_free, e->swap_total);
+    guint64 file = buffers + cached + reclaim;
+    if (!avail)
+        avail = e->free + file;
+    e->used = e->total - MIN(avail, e->total);
+    e->cache = file - MIN(shmem, file);
+    e->app = e->total - MIN(e->total, e->free + e->cache);
+    e->pct = e->total ? 100.0 * (double)e->used / (double)e->total : 0;
+    hist_push(&e->h_used, e->pct);
+    e->zram_orig = e->zram_used = 0;
+    if (slurp(P("/sys/block/zram0/mm_stat")) > 0) {
+        unsigned long long orig = 0, compr = 0, used = 0;
+        if (sscanf(buf, "%llu %llu %llu", &orig, &compr, &used) == 3) {
+            e->zram_orig = orig;
+            e->zram_used = used;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ sensors */
+
+static void sensor_add(Model *m, const char *chip, const char *dir, const char *file, char unit, const char *name,
+                       const char *dev, const char *pm)
+{
+    if (m->n_sens >= MAX_SENSORS)
+        return;
+    Sensor *s = &m->sens[m->n_sens++];
+    memset(s, 0, sizeof *s);
+    g_snprintf(s->path, sizeof s->path, "%s/%s", dir, file);
+    g_strlcpy(s->chip, chip, sizeof s->chip);
+    g_strlcpy(s->name, name, sizeof s->name);
+    g_strlcpy(s->dev, dev, sizeof s->dev);
+    g_strlcpy(s->pm, pm, sizeof s->pm);
+    s->unit = unit;
+    s->slow = !strcmp(chip, "drivetemp");
+    s->value = -1;
+}
+
+/* Finds every temperature and fan the kernel offers. The old values are kept by path. */
+static void scan_sensors(Model *m)
+{
+    Sensor *old = g_memdup2(m->sens, sizeof(Sensor) * (gsize)m->n_sens);
+    int n_old = m->n_sens, zone = 0;
+    m->n_sens = 0;
+    for (int h = 0; h < 64; h++) {
+        char dir[128], chip[24], dev[32] = "", pm[160] = "", label[40], name[56], file[32];
+        g_snprintf(dir, sizeof dir, "/sys/class/hwmon/hwmon%d", h);
+        if (!rd_str(P("%s/name", dir), chip, sizeof chip))
+            continue;
+        /* a chip that belongs to a disk or a graphics card: which one */
+        const char *owners[] = {"block", "drm"};
+        for (int o = 0; o < 2 && !dev[0]; o++) {
+            DIR *d = opendir(P("%s/device/%s", dir, owners[o]));
+            struct dirent *e;
+            while (d && (e = readdir(d)))
+                if (e->d_name[0] != '.' && !strchr(e->d_name, '-') && (o == 0 || !strncmp(e->d_name, "card", 4)))
+                    g_strlcpy(dev, e->d_name, sizeof dev);
+            if (d)
+                closedir(d);
+        }
+        if (!dev[0] && !strcmp(chip, "nvme") && link_name(P("%s/device", dir), label, sizeof label, NULL, 0))
+            g_snprintf(dev, sizeof dev, "%sn1", label);
+        if (exists(P("%s/device/power/runtime_status", dir)))
+            g_snprintf(pm, sizeof pm, "%s/device/power/runtime_status", dir);
+        for (int i = 1; i <= 16; i++) {
+            g_snprintf(file, sizeof file, "temp%d_input", i);
+            if (!exists(P("%s/%s", dir, file)))
+                continue;
+            if (!rd_str(P("%s/temp%d_label", dir, i), label, sizeof label))
+                label[0] = '\0';
+            if (!strcmp(chip, "coretemp") && !strncmp(label, "Package", 7))
+                g_strlcpy(name, "CPU", sizeof name);
+            else if (!strcmp(chip, "coretemp"))
+                g_snprintf(name, sizeof name, "CPU %s", label);
+            else if (!strcmp(chip, "k10temp") || !strcmp(chip, "zenpower") || !strcmp(chip, "cpu_thermal"))
+                g_snprintf(name, sizeof name, i == 1 ? "CPU" : "CPU %s", label);
+            else if (!strcmp(chip, "acpitz"))
+                g_snprintf(name, sizeof name, "Thermal zone %d", ++zone);
+            else if (!strcmp(chip, "drivetemp") || !strcmp(chip, "nvme"))
+                g_snprintf(name, sizeof name, i == 1 ? "Disk %s" : "Disk %s %d", dev[0] ? dev : chip, i);
+            else if (!strncmp(dev, "card", 4))
+                g_snprintf(name, sizeof name, i == 1 ? "Graphics %s" : "Graphics %s %d", chip, i);
+            else if (!strncmp(chip, "iwlwifi", 7) || !strncmp(chip, "ath", 3) || !strncmp(chip, "mt7", 3))
+                g_strlcpy(name, "Wi-Fi", sizeof name);
+            else if (!strncmp(chip, "pch_", 4))
+                g_strlcpy(name, "Chipset", sizeof name);
+            else if (label[0])
+                g_snprintf(name, sizeof name, "%s %s", chip, label);
+            else
+                g_snprintf(name, sizeof name, "%s %d", chip, i);
+            sensor_add(m, chip, dir, file, 'C', name, dev, pm);
+        }
+        for (int i = 1; i <= 8; i++) {
+            g_snprintf(file, sizeof file, "fan%d_input", i);
+            if (!exists(P("%s/%s", dir, file)))
+                continue;
+            if (rd_str(P("%s/fan%d_label", dir, i), label, sizeof label) && label[0])
+                g_snprintf(name, sizeof name, "%s", label);
+            else
+                g_snprintf(name, sizeof name, "Fan %d (%s)", i, chip);
+            sensor_add(m, chip, dir, file, 'R', name, dev, pm);
+        }
+    }
+    for (int i = 0; i < m->n_sens; i++)
+        for (int j = 0; j < n_old; j++)
+            if (!strcmp(m->sens[i].path, old[j].path))
+                m->sens[i].value = old[j].value;
+    g_free(old);
+}
+
+static double temp_of(const Model *m, const char *dev)
+{
+    for (int i = 0; i < m->n_sens; i++)
+        if (m->sens[i].unit == 'C' && !strcmp(m->sens[i].dev, dev) && m->sens[i].value > 0)
+            return m->sens[i].value;
+    return -1;
+}
+
+static void collect_sensors(Model *m, const Config *c, gint64 now, gboolean rates)
+{
+    if (due(&m->t_scan, c->sensors_rescan_s, now))
+        scan_sensors(m);
+    gboolean slow = due(&m->t_dtemp, c->disk_temp_every_s, now);
+    if (due(&m->t_sens, c->sensors_every_s, now) || slow) {
+        for (int i = 0; i < m->n_sens; i++) {
+            Sensor *s = &m->sens[i];
+            if (s->slow && !slow)
+                continue;
+            /* never wake a device that sleeps (a switched-off graphics card) to ask how warm it is */
+            if (s->pm[0] && slurp(P("%s", s->pm)) > 0 && !strcmp(buf, "suspended")) {
+                s->value = -1;
+                continue;
+            }
+            double v = rd_num(P("%s", s->path), -1);
+            if (s->unit == 'C')
+                s->value = v > 0 && v < SENSOR_MAX_MILLI ? v / 1000 : -1;
+            else
+                s->value = v;
+        }
+    }
+    /* the CPU's own temperature, then the one the panel shows */
+    double cpu = -1, hottest = -1, sum = 0, named = -1;
+    int n = 0;
+    for (int i = 0; i < m->n_sens; i++) {
+        const Sensor *s = &m->sens[i];
+        if (s->unit != 'C' || s->value <= 0)
+            continue;
+        if (cpu < 0 && !strcmp(s->name, "CPU"))
+            cpu = s->value;
+        hottest = MAX(hottest, s->value);
+        sum += s->value;
+        n++;
+        if (named < 0 && !g_ascii_strcasecmp(s->name, c->sensor))
+            named = s->value;
+    }
+    if (cpu < 0) {
+        for (int z = 0; z < 16 && cpu < 0; z++) {
+            char type[32];
+            if (rd_str(P("/sys/class/thermal/thermal_zone%d/type", z), type, sizeof type) &&
+                (!strcmp(type, "x86_pkg_temp") || strstr(type, "cpu") || strstr(type, "CPU")))
+                cpu = rd_num(P("/sys/class/thermal/thermal_zone%d/temp", z), -1000) / 1000;
+        }
+    }
+    m->cpu.temp = cpu > 0 ? cpu : n ? hottest : -1;
+    if (!strcmp(c->sensor, "hottest"))
+        m->main_temp = hottest;
+    else if (!strcmp(c->sensor, "average"))
+        m->main_temp = n ? sum / n : -1;
+    else if (named > 0)
+        m->main_temp = named;
+    else
+        m->main_temp = m->cpu.temp;
+    if (rates)
+        hist_push(&m->h_temp, MAX(m->main_temp, 0));
+}
+
+/* ------------------------------------------------------------------ graphics */
+
+static void pci_name(const char *vendor, const char *device, char *out, gsize n)
+{
+    const char *files[] = {"/usr/share/misc/pci.ids", "/usr/share/hwdata/pci.ids"};
+    char *data = NULL;
+    out[0] = '\0';
+    for (int f = 0; f < 2 && !data; f++)
+        if (!g_file_get_contents(P("%s", files[f]), &data, NULL, NULL))
+            data = NULL;
+    if (!data || strlen(vendor) < 6 || strlen(device) < 6)
+        goto out;
+    gboolean in = FALSE;
+    for (char *p = data; p && *p;) {
+        char *next = strchr(p, '\n');
+        if (!in) {
+            in = !g_ascii_strncasecmp(p, vendor + 2, 4) && p[4] == ' ';
+        } else if (p[0] == '\t' && p[1] != '\t') {
+            if (!g_ascii_strncasecmp(p + 1, device + 2, 4)) {
+                char *name = p + 5;
+                if (next)
+                    *next = '\0';
+                /* "Thames [Radeon HD 7550M/7570M/7650M]" -> "Radeon HD 7550M/7570M/7650M" */
+                char *open = strrchr(name, '['), *close = strrchr(name, ']');
+                if (open && close && close > open) {
+                    *close = '\0';
+                    name = open + 1;
+                }
+                g_strlcpy(out, g_strstrip(name), n);
+                break;
+            }
+        } else if (p[0] != '\t' && p[0] != '#' && p[0] != '\n') {
+            break;
+        }
+        p = next ? next + 1 : NULL;
+    }
+out:
+    g_free(data);
+}
+
+static void collect_gpu(Model *m, const Config *c, gint64 now, double dt, gboolean rates)
+{
+    if (due(&m->t_gpu, c->sensors_rescan_s, now)) {
+        for (int i = 0; i < m->n_gpu; i++)
+            m->gpu[i].seen = FALSE;
+        for (int card = 0; card < 8; card++) {
+            char id[16], vendor[16] = "", device[16] = "";
+            g_snprintf(id, sizeof id, "card%d", card);
+            if (!rd_str(P("/sys/class/drm/%s/device/vendor", id), vendor, sizeof vendor))
+                continue;
+            int at = model_find(m, K_GPU, id);
+            if (at >= 0) {
+                m->gpu[at].seen = TRUE;
+                continue;
+            }
+            if (m->n_gpu >= MAX_GPUS)
+                break;
+            Gpu *g = &m->gpu[m->n_gpu++];
+            memset(g, 0, sizeof *g);
+            g->seen = TRUE;
+            g->busy = g->temp = g->mhz = g->mhz_max = -1;
+            g_strlcpy(g->id, id, sizeof g->id);
+            rd_str(P("/sys/class/drm/%s/device/device", id), device, sizeof device);
+            link_name(P("/sys/class/drm/%s/device/driver", id), g->driver, sizeof g->driver, NULL, 0);
+            g_strlcpy(g->vendor, !g_ascii_strcasecmp(vendor, "0x8086") ? "Intel" : !g_ascii_strcasecmp(vendor, "0x1002") ? "AMD"
+                                 : !g_ascii_strcasecmp(vendor, "0x10de") ? "NVIDIA" : "GPU", sizeof g->vendor);
+            pci_name(vendor, device, g->name, sizeof g->name);
+            if (!g->name[0])
+                g_snprintf(g->name, sizeof g->name, "%s graphics", g->vendor);
+        }
+        int kept = 0;
+        for (int i = 0; i < m->n_gpu; i++)
+            if (m->gpu[i].seen)
+                m->gpu[kept++] = m->gpu[i];
+        m->n_gpu = kept;
+    }
+    for (int i = 0; i < m->n_gpu; i++) {
+        Gpu *g = &m->gpu[i];
+        char status[16] = "";
+        guint64 v;
+        rd_str(P("/sys/class/drm/%s/device/power/runtime_status", g->id), status, sizeof status);
+        g->asleep = !strcmp(status, "suspended");
+        g->temp = temp_of(m, g->id);
+        if (g->asleep) {
+            g->busy = g->mhz = -1;
+            g->primed = FALSE;
+        } else if (rates) {
+            /* amdgpu says how busy it is; i915 says how long it slept, the rest of the time it worked */
+            double busy = rd_num(P("/sys/class/drm/%s/device/gpu_busy_percent", g->id), -1);
+            if (busy < 0 && (rd_u64(P("/sys/class/drm/%s/gt/gt0/rc6_residency_ms", g->id), &v) ||
+                             rd_u64(P("/sys/class/drm/%s/power/rc6_residency_ms", g->id), &v))) {
+                if (g->primed && dt > 0)
+                    busy = CLAMP(100.0 - (double)(v - g->p_rc6) / (dt * 10), 0, 100);
+                g->p_rc6 = v;
+                g->primed = TRUE;
+            }
+            g->busy = busy;
+            g->mhz = rd_num(P("/sys/class/drm/%s/gt_act_freq_mhz", g->id), -1);
+            if (g->mhz_max < 0)
+                g->mhz_max = rd_num(P("/sys/class/drm/%s/gt_max_freq_mhz", g->id), -1);
+            if (rd_u64(P("/sys/class/drm/%s/device/mem_info_vram_total", g->id), &v)) {
+                g->vram_total = v;
+                if (rd_u64(P("/sys/class/drm/%s/device/mem_info_vram_used", g->id), &v))
+                    g->vram_used = v;
+            }
+        }
+        if (rates)
+            hist_push(&g->h_busy, MAX(g->busy, 0));
+    }
+}
+
+/* ------------------------------------------------------------------ disks */
+
+static int by_id(const void *a, const void *b)
+{
+    return strcmp((const char *)a, (const char *)b); /* the id is the first member of Disk and Net */
+}
+
+/* The disk a partition or mapping belongs to ("sda3", "nvme0n1p2", "dm-0"), or NULL. */
+static Disk *disk_of(Model *m, const char *part)
+{
+    char slave[64] = "";
+    if (!strncmp(part, "dm-", 3)) {
+        DIR *d = opendir(P("/sys/block/%s/slaves", part));
+        struct dirent *e;
+        while (d && (e = readdir(d)))
+            if (e->d_name[0] != '.')
+                g_strlcpy(slave, e->d_name, sizeof slave);
+        if (d)
+            closedir(d);
+        if (!slave[0])
+            return NULL;
+        part = slave;
+    }
+    for (int i = 0; i < m->n_disk; i++)
+        if (!strcmp(part, m->disk[i].id) || exists(P("/sys/block/%s/%s", m->disk[i].id, part)))
+            return &m->disk[i];
+    return NULL;
+}
+
+/* "\040" in /proc/self/mountinfo is a space. */
+static void unescape(char *s)
+{
+    char *o = s;
+    for (; *s; s++) {
+        if (s[0] == '\\' && g_ascii_isdigit(s[1]) && g_ascii_isdigit(s[2]) && g_ascii_isdigit(s[3])) {
+            *o++ = (char)((s[1] - '0') * 64 + (s[2] - '0') * 8 + (s[3] - '0'));
+            s += 3;
+        } else {
+            *o++ = *s;
+        }
+    }
+    *o = '\0';
+}
+
+/* Which file systems of each disk are mounted, how full they are, and the disks' labels. */
+static void collect_mounts(Model *m)
+{
+    for (int i = 0; i < m->n_disk; i++) {
+        m->disk[i].n_mounts = 0;
+        m->disk[i].label[0] = '\0';
+    }
+    char *text = NULL;
+    if (g_file_get_contents(P("/proc/self/mountinfo"), &text, NULL, NULL)) {
+        char **lines = g_strsplit(text, "\n", -1);
+        for (char **l = lines; *l; l++) {
+            char *sep = strstr(*l, " - ");
+            char devno[32], mroot[256], path[256], fs[32], src[256], part[64] = "";
+            if (!sep || sscanf(*l, "%*d %*d %31s %255s %255s", devno, mroot, path) != 3 ||
+                sscanf(sep + 3, "%31s %255s", fs, src) != 2 || strcmp(mroot, "/"))
+                continue;
+            if (strncmp(devno, "0:", 2))
+                link_name(P("/sys/dev/block/%s", devno), part, sizeof part, NULL, 0);
+            if (!part[0] && !strncmp(src, "/dev/", 5))
+                g_strlcpy(part, strrchr(src, '/') + 1, sizeof part);
+            Disk *d = part[0] ? disk_of(m, part) : NULL;
+            if (!d || d->n_mounts >= MAX_MOUNTS)
+                continue;
+            gboolean twice = FALSE;
+            for (int k = 0; k < d->n_mounts; k++)
+                twice |= !strcmp(d->mounts[k].src, part);
+            if (twice)
+                continue;
+            struct statvfs vfs;
+            unescape(path);
+            if (statvfs(P("%s", path), &vfs) || !vfs.f_blocks)
+                continue;
+            Mount *mt = &d->mounts[d->n_mounts++];
+            g_strlcpy(mt->path, path, sizeof mt->path);
+            g_strlcpy(mt->fs, fs, sizeof mt->fs);
+            g_strlcpy(mt->src, part, sizeof mt->src);
+            mt->total = (guint64)vfs.f_blocks * vfs.f_frsize;
+            /* what `df` calls used: the part root keeps for itself is not free to the user */
+            mt->used = mt->total - (guint64)vfs.f_bfree * vfs.f_frsize;
+            guint64 reach = mt->used + (guint64)vfs.f_bavail * vfs.f_frsize;
+            if (reach && reach < mt->total)
+                mt->total = reach;
+        }
+        g_strfreev(lines);
+        g_free(text);
+    }
+    DIR *labels = opendir(P("/dev/disk/by-label"));
+    struct dirent *e;
+    while (labels && (e = readdir(labels))) {
+        char part[64];
+        if (e->d_name[0] == '.' || !link_name(P("/dev/disk/by-label/%s", e->d_name), part, sizeof part, NULL, 0))
+            continue;
+        Disk *d = disk_of(m, part);
+        gboolean mounted = FALSE;
+        for (int k = 0; d && k < d->n_mounts; k++)
+            mounted |= !strcmp(d->mounts[k].src, part);
+        if (mounted && !d->label[0]) {
+            GString *name = g_string_new(e->d_name);
+            g_string_replace(name, "\\x20", " ", 0);
+            g_strlcpy(d->label, name->str, sizeof d->label);
+            g_string_free(name, TRUE);
+        }
+    }
+    if (labels)
+        closedir(labels);
+    for (int i = 0; i < m->n_disk; i++) {
+        Disk *d = &m->disk[i];
+        d->fs_total = d->fs_used = 0;
+        for (int k = 0; k < d->n_mounts; k++) {
+            d->fs_total += d->mounts[k].total;
+            d->fs_used += d->mounts[k].used;
+        }
+        d->pct = d->fs_total ? 100.0 * (double)d->fs_used / (double)d->fs_total : -1;
+        /* the few letters the panel names it by */
+        if (d->removable || !strcmp(d->bus, "USB"))
+            g_strlcpy(d->tag, d->label[0] ? d->label : d->bus[0] ? d->bus : "DISK", sizeof d->tag);
+        else
+            g_strlcpy(d->tag, !strcmp(d->bus, "NVMe") ? "NVMe" : !strcmp(d->bus, "SD") ? "SD" : d->rotational ? "HDD" : "SSD",
+                      sizeof d->tag);
+    }
+}
+
+static void collect_disks(Model *m, const Config *c, gint64 now, double dt, gboolean rates, gboolean detail)
+{
+    gboolean changed = FALSE;
+    if (rates) {
+        for (int i = 0; i < m->n_disk; i++)
+            m->disk[i].seen = FALSE;
+        DIR *dir = opendir(P("/sys/block"));
+        struct dirent *e;
+        while (dir && (e = readdir(dir))) {
+            const char *id = e->d_name;
+            guint64 sectors = 0;
+            if (id[0] == '.' || config_listed(c->disk_ignore, id) || !rd_u64(P("/sys/block/%s/size", id), &sectors) || !sectors)
+                continue;
+            int at = model_find(m, K_DISK, id);
+            Disk *d;
+            if (at < 0) {
+                if (m->n_disk >= MAX_DISKS)
+                    continue;
+                char target[512] = "";
+                d = &m->disk[m->n_disk++];
+                memset(d, 0, sizeof *d);
+                changed = TRUE;
+                g_strlcpy(d->id, id, sizeof d->id);
+                d->temp = d->pct = -1;
+                rd_str(P("/sys/block/%s/device/model", id), d->model, sizeof d->model);
+                d->removable = rd_num(P("/sys/block/%s/removable", id), 0) > 0;
+                d->rotational = rd_num(P("/sys/block/%s/queue/rotational", id), 0) > 0;
+                char *real = realpath(P("/sys/block/%s", id), NULL);
+                g_strlcpy(target, real ? real : "", sizeof target);
+                free(real);
+                g_strlcpy(d->bus, strstr(target, "/usb") ? "USB" : !strncmp(id, "nvme", 4) ? "NVMe" : !strncmp(id, "mmc", 3) ? "SD"
+                                  : strstr(target, "/ata") ? "SATA" : "", sizeof d->bus);
+            } else {
+                d = &m->disk[at];
+            }
+            d->seen = TRUE;
+            d->size = sectors * SECTOR;
+            unsigned long long rd = 0, wr = 0, ticks = 0;
+            if (slurp(P("/sys/block/%s/stat", id)) > 0 &&
+                sscanf(buf, "%*u %*u %llu %*u %*u %*u %llu %*u %*u %llu", &rd, &wr, &ticks) == 3) {
+                if (d->primed && dt > 0) {
+                    d->read_bps = (double)(rd - d->p_rd) * SECTOR / dt;
+                    d->write_bps = (double)(wr - d->p_wr) * SECTOR / dt;
+                    d->util = CLAMP((double)(ticks - d->p_ticks) / (dt * 10), 0, 100);
+                }
+                d->p_rd = rd;
+                d->p_wr = wr;
+                d->p_ticks = ticks;
+                d->rd_total = rd * SECTOR;
+                d->wr_total = wr * SECTOR;
+                d->primed = TRUE;
+            }
+            hist_push(&d->h_read, d->read_bps);
+            hist_push(&d->h_write, d->write_bps);
+        }
+        if (dir)
+            closedir(dir);
+        int kept = 0;
+        for (int i = 0; i < m->n_disk; i++) {
+            if (m->disk[i].seen)
+                m->disk[kept++] = m->disk[i];
+            else
+                changed = TRUE;
+        }
+        m->n_disk = kept;
+        if (changed)
+            qsort(m->disk, (size_t)m->n_disk, sizeof(Disk), by_id);
+    }
+    if (changed || detail || due(&m->t_mounts, c->mounts_every_s, now)) {
+        m->t_mounts = now;
+        collect_mounts(m);
+    }
+    if (detail && c->disk_smart && !root[0] && (changed || due(&m->t_smart, c->smart_every_s, now)))
+        collect_smart(m);
+    for (int i = 0; i < m->n_disk; i++) {
+        Disk *d = &m->disk[i];
+        d->temp = temp_of(m, d->id);
+        if (d->temp < 0 && d->smart > SMART_NONE && d->smart_temp > 0) /* a USB disk has no sensor file of its own */
+            d->temp = d->smart_temp;
+    }
+}
+
+/* ------------------------------------------------------------------ networks */
+
+static void wifi_details(Net *n)
+{
+    n->ssid[0] = '\0';
+    n->signal_dbm = n->quality = 0;
+    n->freq_ghz = n->bitrate_mbps = 0;
+    if (slurp(P("/proc/net/wireless")) > 0) {
+        char key[32];
+        g_snprintf(key, sizeof key, "%s:", n->id);
+        char *p = strstr(buf, key);
+        double link = 0, level = 0;
+        if (p && sscanf(p + strlen(key), "%*s %lf. %lf.", &link, &level) >= 1) {
+            n->quality = (int)CLAMP(link * 100 / 70, 0, 100);
+            n->signal_dbm = (int)level;
+        }
+    }
+    if (root[0])
+        return;
+    int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (s < 0)
+        return;
+    struct iwreq w;
+    char essid[IW_ESSID_MAX_SIZE + 1] = "";
+    memset(&w, 0, sizeof w);
+    g_strlcpy(w.ifr_name, n->id, IFNAMSIZ);
+    w.u.essid.pointer = essid;
+    w.u.essid.length = IW_ESSID_MAX_SIZE;
+    if (!ioctl(s, SIOCGIWESSID, &w)) {
+        essid[MIN(w.u.essid.length, IW_ESSID_MAX_SIZE)] = '\0';
+        char *valid = g_utf8_make_valid(essid, -1);
+        g_strlcpy(n->ssid, valid, sizeof n->ssid);
+        g_free(valid);
+    }
+    memset(&w.u, 0, sizeof w.u);
+    if (!ioctl(s, SIOCGIWFREQ, &w)) {
+        double f = w.u.freq.m;
+        for (int e = w.u.freq.e; e > 0; e--)
+            f *= 10;
+        n->freq_ghz = f > 1e8 ? f / 1e9 : 0;
+    }
+    memset(&w.u, 0, sizeof w.u);
+    if (!ioctl(s, SIOCGIWRATE, &w))
+        n->bitrate_mbps = w.u.bitrate.value / 1e6;
+    close(s);
+}
+
+static void net_addresses(Model *m)
+{
+    struct ifaddrs *all = NULL;
+    for (int i = 0; i < m->n_net; i++)
+        m->net[i].ip4[0] = m->net[i].ip6[0] = '\0';
+    if (root[0] || getifaddrs(&all))
+        return;
+    for (struct ifaddrs *a = all; a; a = a->ifa_next) {
+        int at = a->ifa_addr ? model_find(m, K_NET, a->ifa_name) : -1;
+        if (at < 0)
+            continue;
+        Net *n = &m->net[at];
+        if (a->ifa_addr->sa_family == AF_INET && !n->ip4[0]) {
+            inet_ntop(AF_INET, &((struct sockaddr_in *)a->ifa_addr)->sin_addr, n->ip4, sizeof n->ip4);
+        } else if (a->ifa_addr->sa_family == AF_INET6) {
+            struct in6_addr *six = &((struct sockaddr_in6 *)a->ifa_addr)->sin6_addr;
+            /* a routable address is worth more than the link's own fe80:: one */
+            if (!n->ip6[0] || (!IN6_IS_ADDR_LINKLOCAL(six) && !strncmp(n->ip6, "fe80", 4)))
+                inet_ntop(AF_INET6, six, n->ip6, sizeof n->ip6);
+        }
+    }
+    freeifaddrs(all);
+}
+
+static void collect_nets(Model *m, const Config *c, double dt, gboolean rates, gboolean detail)
+{
+    if (rates) {
+        gboolean changed = FALSE;
+        for (int i = 0; i < m->n_net; i++)
+            m->net[i].seen = FALSE;
+        char *text = NULL;
+        if (g_file_get_contents(P("/proc/net/dev"), &text, NULL, NULL)) {
+            char **lines = g_strsplit(text, "\n", -1);
+            for (char **l = lines; *l; l++) {
+                char *colon = strchr(*l, ':');
+                unsigned long long rx = 0, tx = 0;
+                if (!colon || sscanf(colon + 1, "%llu %*u %*u %*u %*u %*u %*u %*u %llu", &rx, &tx) != 2)
+                    continue;
+                *colon = '\0';
+                const char *id = g_strstrip(*l);
+                if (config_listed(c->net_ignore, id))
+                    continue;
+                int at = model_find(m, K_NET, id);
+                Net *n;
+                if (at < 0) {
+                    if (m->n_net >= MAX_NETS)
+                        continue;
+                    char target[512] = "";
+                    n = &m->net[m->n_net++];
+                    memset(n, 0, sizeof *n);
+                    changed = TRUE;
+                    g_strlcpy(n->id, id, sizeof n->id);
+                    char *real = realpath(P("/sys/class/net/%s/device", id), NULL);
+                    g_strlcpy(target, real ? real : "", sizeof target);
+                    free(real);
+                    int type = (int)rd_num(P("/sys/class/net/%s/type", id), 0);
+                    g_strlcpy(n->type, exists(P("/sys/class/net/%s/wireless", id)) || exists(P("/sys/class/net/%s/phy80211", id)) ? "wifi"
+                                       : exists(P("/sys/class/net/%s/tun_flags", id)) || type == 65534 || !strncmp(id, "wg", 2) ? "vpn"
+                                       : strstr(target, "/usb") ? "usb" : type == 1 ? "ethernet" : "other", sizeof n->type);
+                    n->software = !target[0];
+                } else {
+                    n = &m->net[at];
+                }
+                n->seen = TRUE;
+                if (n->primed && dt > 0) {
+                    n->rx_bps = (double)(rx - n->p_rx) / dt;
+                    n->tx_bps = (double)(tx - n->p_tx) / dt;
+                }
+                n->p_rx = n->rx_total = rx;
+                n->p_tx = n->tx_total = tx;
+                n->primed = TRUE;
+                n->up = rd_num(P("/sys/class/net/%s/carrier", id), 0) > 0;
+                hist_push(&n->h_rx, n->rx_bps);
+                hist_push(&n->h_tx, n->tx_bps);
+            }
+            g_strfreev(lines);
+            g_free(text);
+        }
+        int kept = 0;
+        for (int i = 0; i < m->n_net; i++) {
+            if (m->net[i].seen)
+                m->net[kept++] = m->net[i];
+            else
+                changed = TRUE;
+        }
+        m->n_net = kept;
+        if (changed)
+            qsort(m->net, (size_t)m->n_net, sizeof(Net), by_id);
+    }
+    if (!detail)
+        return;
+    net_addresses(m);
+    for (int i = 0; i < m->n_net; i++) {
+        Net *n = &m->net[i];
+        n->speed = (int)rd_num(P("/sys/class/net/%s/speed", n->id), 0);
+        n->mtu = (int)rd_num(P("/sys/class/net/%s/mtu", n->id), 0);
+        if (!rd_str(P("/sys/class/net/%s/duplex", n->id), n->duplex, sizeof n->duplex))
+            n->duplex[0] = '\0';
+        rd_str(P("/sys/class/net/%s/address", n->id), n->mac, sizeof n->mac);
+        rd_str(P("/sys/class/net/%s/operstate", n->id), n->state, sizeof n->state);
+        if (!strcmp(n->type, "wifi"))
+            wifi_details(n);
+    }
+}
+
+/* ------------------------------------------------------------------ batteries */
+
+/* A value of the uevent text in `buf` ("POWER_SUPPLY_<key>=value"), or NULL. */
+static const char *uevent(const char *key)
+{
+    static char out[64];
+    char want[64];
+    g_snprintf(want, sizeof want, "POWER_SUPPLY_%s=", key);
+    const char *p = buf;
+    while (p) {
+        if (!strncmp(p, want, strlen(want))) {
+            const char *v = p + strlen(want), *end = strchr(v, '\n');
+            g_strlcpy(out, v, MIN(sizeof out, end ? (gsize)(end - v) + 1 : sizeof out));
+            return out;
+        }
+        p = strchr(p, '\n');
+        if (p)
+            p++;
+    }
+    return NULL;
+}
+
+static double uevent_num(const char *key)
+{
+    const char *v = uevent(key);
+    return v ? g_ascii_strtod(v, NULL) : -1;
+}
+
+static void collect_batteries(Model *m, gboolean rates)
+{
+    for (int i = 0; i < m->n_bat; i++)
+        m->bat[i].seen = FALSE;
+    m->n_periph = 0;
+    m->has_ac = m->ac_online = FALSE;
+    DIR *dir = opendir(P("/sys/class/power_supply"));
+    struct dirent *e;
+    while (dir && (e = readdir(dir))) {
+        if (e->d_name[0] == '.' || slurp(P("/sys/class/power_supply/%s/uevent", e->d_name)) <= 0)
+            continue;
+        const char *v = uevent("TYPE");
+        char type[16], scope[16];
+        g_strlcpy(type, v ? v : "", sizeof type);
+        v = uevent("SCOPE");
+        g_strlcpy(scope, v ? v : "", sizeof scope);
+        if (strcmp(type, "Battery")) {
+            if (strcmp(scope, "Device") && (v = uevent("ONLINE"))) {
+                m->has_ac = TRUE;
+                m->ac_online |= atoi(v) > 0;
+            }
+            continue;
+        }
+        double pct = uevent_num("CAPACITY");
+        if (!strcmp(scope, "Device")) { /* a mouse, a keyboard, a phone */
+            if (pct >= 0 && m->n_periph < MAX_PERIPH) {
+                Periph *p = &m->periph[m->n_periph++];
+                char maker[32];
+                v = uevent("MANUFACTURER");
+                g_strlcpy(maker, v ? v : "", sizeof maker);
+                v = uevent("MODEL_NAME");
+                g_snprintf(p->name, sizeof p->name, "%s%s%s", maker, maker[0] && v ? " " : "", v ? v : maker[0] ? "" : e->d_name);
+                v = uevent("STATUS");
+                g_strlcpy(p->status, v ? v : "", sizeof p->status);
+                p->pct = pct;
+            }
+            continue;
+        }
+        if (uevent_num("PRESENT") == 0)
+            continue;
+        int at = model_find(m, K_BAT, e->d_name);
+        if (at < 0) {
+            if (m->n_bat >= MAX_BATS)
+                continue;
+            at = m->n_bat++;
+            memset(&m->bat[at], 0, sizeof(Bat));
+            g_strlcpy(m->bat[at].id, e->d_name, sizeof m->bat[at].id);
+        }
+        Bat *b = &m->bat[at];
+        b->seen = TRUE;
+        v = uevent("STATUS");
+        g_strlcpy(b->status, v ? v : "Unknown", sizeof b->status);
+        char maker[24];
+        v = uevent("MANUFACTURER");
+        g_strlcpy(maker, v ? v : "", sizeof maker);
+        v = uevent("MODEL_NAME");
+        g_snprintf(b->model, sizeof b->model, "%s%s%s", maker, maker[0] && v ? " " : "", v ? v : "");
+        double volt = uevent_num("VOLTAGE_NOW") / 1e6, nominal = uevent_num("VOLTAGE_MIN_DESIGN") / 1e6;
+        if (nominal <= 0)
+            nominal = volt;
+        /* some batteries count energy (µWh), some charge (µAh) */
+        double now = uevent_num("ENERGY_NOW") / 1e6, full = uevent_num("ENERGY_FULL") / 1e6,
+               design = uevent_num("ENERGY_FULL_DESIGN") / 1e6, watts = uevent_num("POWER_NOW") / 1e6;
+        if (now < 0 && uevent_num("CHARGE_NOW") >= 0) {
+            now = uevent_num("CHARGE_NOW") / 1e6 * nominal;
+            full = uevent_num("CHARGE_FULL") / 1e6 * nominal;
+            design = uevent_num("CHARGE_FULL_DESIGN") / 1e6 * nominal;
+        }
+        if (watts < 0 && uevent_num("CURRENT_NOW") >= 0)
+            watts = uevent_num("CURRENT_NOW") / 1e6 * volt;
+        b->volts = MAX(volt, 0);
+        b->watts = MAX(watts, 0);
+        b->wh_now = MAX(now, 0);
+        b->wh_full = MAX(full, 0);
+        b->wh_design = MAX(design, 0);
+        b->pct = pct >= 0 ? pct : full > 0 ? 100 * now / full : 0;
+        b->health = design > 0 && full > 0 ? MIN(100 * full / design, 100) : -1;
+        b->cycles = (int)uevent_num("CYCLE_COUNT");
+        b->hours = -1;
+        if (b->watts > 0.05 && !strcmp(b->status, "Discharging"))
+            b->hours = b->wh_now / b->watts;
+        else if (b->watts > 0.05 && !strcmp(b->status, "Charging") && full > now)
+            b->hours = (full - now) / b->watts;
+        if (rates)
+            hist_push(&b->h_pct, b->pct);
+    }
+    if (dir)
+        closedir(dir);
+    int kept = 0;
+    for (int i = 0; i < m->n_bat; i++)
+        if (m->bat[i].seen)
+            m->bat[kept++] = m->bat[i];
+    m->n_bat = kept;
+}
+
+/* ------------------------------------------------------------------ processes */
+
+static void top_insert(Proc *top, int n, const Proc *p, gboolean by_cpu)
+{
+    for (int i = 0; i < n; i++) {
+        if (by_cpu ? p->cpu > top[i].cpu : p->rss > top[i].rss) {
+            memmove(&top[i + 1], &top[i], sizeof(Proc) * (size_t)(n - 1 - i));
+            top[i] = *p;
+            return;
+        }
+    }
+}
+
+/* The busiest and the largest processes. Only while a popup is open. */
+static void collect_top(Model *m, const Config *c, gint64 now)
+{
+    int n = c->top_n;
+    double dt = fixed_dt > 0 ? fixed_dt : m->t_top ? (double)(now - m->t_top) / USEC : 0;
+    if (!n || (m->t_top && dt < 0.5 && fixed_dt <= 0))
+        return;
+    m->t_top = now;
+    GHashTable *seen = g_hash_table_new(NULL, NULL);
+    Proc cpu[MAX_TOP], mem[MAX_TOP];
+    memset(cpu, 0, sizeof cpu);
+    memset(mem, 0, sizeof mem);
+    long hz = sysconf(_SC_CLK_TCK), page = sysconf(_SC_PAGESIZE);
+    DIR *dir = opendir(P("/proc"));
+    struct dirent *e;
+    while (dir && (e = readdir(dir))) {
+        if (!g_ascii_isdigit(e->d_name[0]) || slurp(P("/proc/%s/stat", e->d_name)) <= 0)
+            continue;
+        char *open = strchr(buf, '('), *close = strrchr(buf, ')');
+        unsigned long long utime = 0, stime = 0;
+        long long rss = 0;
+        if (!open || !close || close < open ||
+            sscanf(close + 1, " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu %*d %*d %*d %*d %*d %*d %*u %*u %lld",
+                   &utime, &stime, &rss) != 3)
+            continue;
+        Proc p = {.pid = atoi(e->d_name)};
+        *close = '\0';
+        g_strlcpy(p.name, open + 1, sizeof p.name);
+        guint64 ticks = utime + stime;
+        gpointer before;
+        if (m->proc_prev && dt > 0 && g_hash_table_lookup_extended(m->proc_prev, GINT_TO_POINTER(p.pid), NULL, &before))
+            p.cpu = 100.0 * (double)(ticks - MIN(ticks, (guint64)GPOINTER_TO_SIZE(before))) / (double)hz / dt;
+        p.rss = (guint64)MAX(rss, 0) * (guint64)page;
+        g_hash_table_insert(seen, GINT_TO_POINTER(p.pid), GSIZE_TO_POINTER((gsize)ticks));
+        top_insert(cpu, n, &p, TRUE);
+        top_insert(mem, n, &p, FALSE);
+    }
+    if (dir)
+        closedir(dir);
+    if (m->proc_prev)
+        g_hash_table_destroy(m->proc_prev);
+    m->proc_prev = seen;
+    memcpy(m->top_cpu, cpu, sizeof cpu);
+    memcpy(m->top_mem, mem, sizeof mem);
+    m->n_top = n;
+}
+
+/* ------------------------------------------------------------------ all of it */
+
+void collect(Model *m, const Config *c, CollectMode mode)
+{
+    gint64 now = g_get_monotonic_time();
+    gboolean rates = mode != COLLECT_DETAIL_ONLY, detail = mode != COLLECT_PANEL;
+    double dt = 0;
+    if (rates) {
+        dt = fixed_dt > 0 ? fixed_dt : m->t_prev ? (double)(now - m->t_prev) / USEC : 0;
+        m->t_prev = now;
+        m->tick++;
+    }
+    if (!detail && m->proc_prev) { /* the popup closed: forget the processes */
+        g_hash_table_destroy(m->proc_prev);
+        m->proc_prev = NULL;
+        m->t_top = 0;
+        m->n_top = 0;
+        m->t_smart = 0;
+    }
+    collect_cpu(m, rates, detail);
+    if (rates)
+        collect_mem(m);
+    collect_sensors(m, c, now, rates);
+    collect_gpu(m, c, now, dt, rates);
+    collect_disks(m, c, now, dt, rates, detail);
+    collect_nets(m, c, dt, rates, detail);
+    if (detail || due(&m->t_bat, c->battery_every_s, now))
+        collect_batteries(m, rates);
+    if (detail)
+        collect_top(m, c, now);
+}
+
+int model_count(const Model *m, Kind kind)
+{
+    switch (kind) {
+    case K_GPU: return m->n_gpu;
+    case K_DISK: return m->n_disk;
+    case K_NET: return m->n_net;
+    case K_BAT: return m->n_bat;
+    case K_SENS: return m->n_sens > 0 || m->main_temp > 0 ? 1 : 0;
+    default: return 1;
+    }
+}
+
+const char *model_id(const Model *m, Kind kind, int i)
+{
+    switch (kind) {
+    case K_GPU: return m->gpu[i].id;
+    case K_DISK: return m->disk[i].id;
+    case K_NET: return m->net[i].id;
+    case K_BAT: return m->bat[i].id;
+    default: return KIND_NAMES[kind];
+    }
+}
+
+int model_find(const Model *m, Kind kind, const char *id)
+{
+    for (int i = 0, n = model_count(m, kind); i < n; i++)
+        if (!strcmp(model_id(m, kind, i), id))
+            return i;
+    return -1;
+}
+
+/* Shown on the panel and in the popup: its kind is on, it is not hidden, a network has a link
+ * and a graphics card is awake. */
+gboolean model_visible(const Model *m, const Config *c, Kind kind, int i)
+{
+    if (!c->enabled[kind] || i >= model_count(m, kind) || config_hidden(c, kind, model_id(m, kind, i)))
+        return FALSE;
+    if (kind == K_GPU)
+        return !m->gpu[i].asleep || c->gpu_show_asleep;
+    if (kind == K_NET && m->net[i].software && !c->net_show_software)
+        return FALSE;
+    return kind != K_NET || m->net[i].up || c->net_show_inactive;
+}
+
+/* One `name=value` per line: what the tests read and what `mystats --dump` prints. */
+void model_dump(const Model *m, const Config *c, GString *o)
+{
+    const Cpu *u = &m->cpu;
+    g_string_append_printf(o, "cpu.model=%s\ncpu.cores=%d\ncpu.total=%.1f\ncpu.user=%.1f\ncpu.sys=%.1f\ncpu.iowait=%.1f\n",
+                           u->model, u->cores, u->total, u->user, u->sys, u->iowait);
+    for (int i = 0; i < u->cores; i++)
+        g_string_append_printf(o, "cpu.core%d=%.1f\n", i, u->core[i]);
+    g_string_append_printf(o, "cpu.temp=%.1f\ncpu.mhz=%.0f\ncpu.mhz_max=%.0f\ncpu.load=%.2f %.2f %.2f\n", u->temp, u->mhz,
+                           u->mhz_max, u->load[0], u->load[1], u->load[2]);
+    g_string_append_printf(o, "memory.total=%" G_GUINT64_FORMAT "\nmemory.used=%" G_GUINT64_FORMAT "\nmemory.app=%" G_GUINT64_FORMAT
+                           "\nmemory.cache=%" G_GUINT64_FORMAT "\nmemory.free=%" G_GUINT64_FORMAT "\nmemory.swap_total=%" G_GUINT64_FORMAT
+                           "\nmemory.swap_used=%" G_GUINT64_FORMAT "\nmemory.pct=%.1f\n",
+                           m->mem.total, m->mem.used, m->mem.app, m->mem.cache, m->mem.free, m->mem.swap_total, m->mem.swap_used,
+                           m->mem.pct);
+    for (int i = 0; i < m->n_gpu; i++) {
+        const Gpu *g = &m->gpu[i];
+        g_string_append_printf(o, "gpu.%s.name=%s\ngpu.%s.vendor=%s\ngpu.%s.driver=%s\ngpu.%s.asleep=%d\ngpu.%s.busy=%.1f\ngpu.%s.temp=%.1f\n",
+                               g->id, g->name, g->id, g->vendor, g->id, g->driver, g->id, g->asleep, g->id, g->busy, g->id, g->temp);
+    }
+    for (int i = 0; i < m->n_disk; i++) {
+        const Disk *d = &m->disk[i];
+        g_string_append_printf(o, "disk.%s.model=%s\ndisk.%s.tag=%s\ndisk.%s.bus=%s\ndisk.%s.size=%" G_GUINT64_FORMAT
+                               "\ndisk.%s.read_bps=%.0f\ndisk.%s.write_bps=%.0f\ndisk.%s.temp=%.1f\ndisk.%s.pct=%.1f\ndisk.%s.visible=%d\n",
+                               d->id, d->model, d->id, d->tag, d->id, d->bus, d->id, d->size, d->id, d->read_bps, d->id, d->write_bps,
+                               d->id, d->temp, d->id, d->pct, d->id, model_visible(m, c, K_DISK, i));
+        if (d->smart != SMART_UNKNOWN)
+            g_string_append_printf(o, "disk.%s.smart=%d bad=%" G_GINT64_FORMAT " hours=%.0f\n", d->id, d->smart, d->smart_bad, d->smart_hours);
+        for (int k = 0; k < d->n_mounts; k++)
+            g_string_append_printf(o, "disk.%s.mount%d=%s %s %s\n", d->id, k, d->mounts[k].src, d->mounts[k].path, d->mounts[k].fs);
+    }
+    for (int i = 0; i < m->n_net; i++) {
+        const Net *n = &m->net[i];
+        g_string_append_printf(o, "network.%s.type=%s\nnetwork.%s.up=%d\nnetwork.%s.rx_bps=%.0f\nnetwork.%s.tx_bps=%.0f\nnetwork.%s.speed=%d\n"
+                               "network.%s.quality=%d\nnetwork.%s.visible=%d\nnetwork.%s.software=%d\n",
+                               n->id, n->type, n->id, n->up, n->id, n->rx_bps, n->id, n->tx_bps, n->id, n->speed, n->id, n->quality,
+                               n->id, model_visible(m, c, K_NET, i), n->id, n->software);
+    }
+    for (int i = 0; i < m->n_bat; i++) {
+        const Bat *b = &m->bat[i];
+        g_string_append_printf(o, "battery.%s.pct=%.0f\nbattery.%s.status=%s\nbattery.%s.watts=%.2f\nbattery.%s.health=%.1f\n"
+                               "battery.%s.hours=%.2f\nbattery.%s.wh_full=%.2f\n",
+                               b->id, b->pct, b->id, b->status, b->id, b->watts, b->id, b->health, b->id, b->hours, b->id, b->wh_full);
+    }
+    g_string_append_printf(o, "battery.ac=%d\n", m->has_ac ? m->ac_online : -1);
+    for (int i = 0; i < m->n_periph; i++)
+        g_string_append_printf(o, "battery.device%d=%s %.0f\n", i, m->periph[i].name, m->periph[i].pct);
+    g_string_append_printf(o, "sensors.main=%.1f\n", m->main_temp);
+    for (int i = 0; i < m->n_sens; i++)
+        g_string_append_printf(o, "sensors.%c.%s=%.1f\n", m->sens[i].unit, m->sens[i].name, m->sens[i].value);
+    for (int i = 0; i < m->n_top; i++)
+        if (m->top_mem[i].pid)
+            g_string_append_printf(o, "top.memory%d=%s %" G_GUINT64_FORMAT "\n", i, m->top_mem[i].name, m->top_mem[i].rss);
+}

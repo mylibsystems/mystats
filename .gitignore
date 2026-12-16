@@ -1,0 +1,12 @@
+# Built plugin and command, release bundles (make dist)
+/build/
+/dist/
+
+# Python
+__pycache__/
+*.pyc
+
+# Logs, editor/OS cruft
+*.log
+*.swp
+*~

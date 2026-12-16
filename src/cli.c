@@ -1,0 +1,182 @@
+/* mystats: the command beside the panel plugin. It prints what the plugin would measure and
+ * paints what it would show into PNG files: for a look without the panel, and for the tests. */
+#include "draw.h"
+#include "version.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static const char *HELP =
+    "mystats " MYSTATS_VERSION ": the measurements and pictures of the MyStats panel plugin\n\n"
+    "  mystats --dump                     every device and its numbers, one name=value per line\n"
+    "  mystats --devices                  the devices found: kind:id<TAB>name<TAB>shown or hidden\n"
+    "  mystats --defaults                 every setting with its default, as a settings file\n"
+    "  mystats --render-panel FILE.png    the panel strip\n"
+    "  mystats --render-popup KIND FILE.png   the popup of cpu, gpu, memory, disk, network, battery, sensors or all\n"
+    "  mystats --version\n\n"
+    "options: --settings FILE (default ~/.config/mystats/settings.ini), --height PX (24), --max-width PX (0 = any),\n"
+    "         --samples N (2),\n"
+    "         --wait MS between samples (1000), --theme dark|light, --root DIR and --root2 DIR (read /proc and\n"
+    "         /sys under DIR; the second sample under the second), --dt SECONDS (taken as the time between samples)\n";
+
+static void devices(const Model *m, const Config *c)
+{
+    for (int k = 0; k < K_COUNT; k++)
+        for (int i = 0; i < model_count(m, (Kind)k); i++) {
+            const char *id = model_id(m, (Kind)k, i), *name = id;
+            char text[160];
+            if (k == K_DISK) {
+                const Disk *d = &m->disk[i];
+                g_snprintf(text, sizeof text, "%s (%s%s%s)", d->label[0] ? d->label : d->id, d->model, d->model[0] && d->bus[0] ? ", " : "", d->bus);
+                name = text;
+            } else if (k == K_GPU) {
+                name = m->gpu[i].name;
+            } else if (k == K_NET) {
+                g_snprintf(text, sizeof text, "%s (%s%s)", id, m->net[i].type, m->net[i].up ? "" : ", no link");
+                name = text;
+            } else if (k == K_CPU) {
+                name = m->cpu.model;
+            }
+            if (!c->enabled[k])
+                continue;
+            printf("%s:%s\t%s\t%s\n", KIND_NAMES[k], id, name, model_visible(m, c, (Kind)k, i) ? "shown" : "hidden");
+        }
+}
+
+int main(int argc, char **argv)
+{
+    const char *action = NULL, *file = NULL, *kind_name = "all", *root = NULL, *root2 = NULL, *theme = "dark";
+    char *settings = config_path();
+    int height = 24, samples = 2, wait_ms = 1000, max_width = 0;
+    double dt = 0;
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i], *next = i + 1 < argc ? argv[i + 1] : NULL;
+        if (!strcmp(a, "--version")) {
+            puts(MYSTATS_VERSION);
+            return 0;
+        } else if (!strcmp(a, "--help") || !strcmp(a, "-h")) {
+            fputs(HELP, stdout);
+            return 0;
+        } else if (!strcmp(a, "--dump") || !strcmp(a, "--devices") || !strcmp(a, "--defaults")) {
+            action = a;
+        } else if (!strcmp(a, "--render-panel") && next) {
+            action = a;
+            file = argv[++i];
+        } else if (!strcmp(a, "--render-popup") && i + 2 < argc) {
+            action = a;
+            kind_name = argv[++i];
+            file = argv[++i];
+        } else if (!strcmp(a, "--settings") && next) {
+            g_free(settings);
+            settings = g_strdup(argv[++i]);
+        } else if (!strcmp(a, "--height") && next) {
+            height = atoi(argv[++i]);
+        } else if (!strcmp(a, "--max-width") && next) {
+            max_width = atoi(argv[++i]);
+        } else if (!strcmp(a, "--samples") && next) {
+            samples = atoi(argv[++i]);
+        } else if (!strcmp(a, "--wait") && next) {
+            wait_ms = atoi(argv[++i]);
+        } else if (!strcmp(a, "--theme") && next) {
+            theme = argv[++i];
+        } else if (!strcmp(a, "--root") && next) {
+            root = argv[++i];
+        } else if (!strcmp(a, "--root2") && next) {
+            root2 = argv[++i];
+        } else if (!strcmp(a, "--dt") && next) {
+            dt = g_ascii_strtod(argv[++i], NULL);
+        } else {
+            fprintf(stderr, "mystats: what is %s?\n\n%s", a, HELP);
+            return 2;
+        }
+    }
+    if (!action) {
+        fputs(HELP, stdout);
+        return 0;
+    }
+    if (!strcmp(action, "--defaults")) {
+        const char *section = "";
+        for (int i = 0; i < CONFIG_DEFAULTS_N; i++) {
+            if (strcmp(section, CONFIG_DEFAULTS[i].section))
+                printf("%s[%s]\n", i ? "\n" : "", section = CONFIG_DEFAULTS[i].section);
+            printf("%s=%s\n", CONFIG_DEFAULTS[i].key, CONFIG_DEFAULTS[i].value);
+        }
+        return 0;
+    }
+
+    static Model m;
+    Config c;
+    config_load(&c, settings);
+    if (c.font[0])
+        draw_set_font(c.font);
+    if (strcmp(c.theme, "auto"))
+        theme = c.theme;
+    collect_set_root(root);
+    collect_set_dt(dt);
+    for (int s = 0; s < MAX(samples, 1); s++) {
+        if (s) {
+            if (wait_ms > 0)
+                usleep((useconds_t)wait_ms * 1000);
+            if (root2)
+                collect_set_root(root2);
+        }
+        collect(&m, &c, COLLECT_ALL);
+    }
+
+    if (!strcmp(action, "--dump")) {
+        GString *out = g_string_new(NULL);
+        model_dump(&m, &c, out);
+        fputs(out->str, stdout);
+        g_string_free(out, TRUE);
+        return 0;
+    }
+    if (!strcmp(action, "--devices")) {
+        devices(&m, &c);
+        return 0;
+    }
+
+    gboolean is_dark = strcmp(theme, "light") != 0;
+    double w = 0, h = height;
+    int kind = -1;
+    Rgba fg = is_dark ? (Rgba){1, 1, 1, 1} : (Rgba){0.1, 0.1, 0.1, 1};
+    if (!strcmp(action, "--render-panel")) {
+        w = draw_panel(draw_scratch(), &m, &c, height, fg, max_width, NULL, NULL, -1, NULL);
+    } else {
+        for (int k = 0; k < K_COUNT; k++)
+            if (!strcmp(kind_name, KIND_NAMES[k]))
+                kind = k;
+        if (kind < 0 && strcmp(kind_name, "all")) {
+            fprintf(stderr, "mystats: no kind of device is called %s\n", kind_name);
+            return 2;
+        }
+        g_strlcpy(c.popup, kind < 0 ? "combined" : "kind", sizeof c.popup);
+        draw_popup(NULL, &m, &c, is_dark, kind, NULL, 740, &w, &h, NULL);
+    }
+    if (w < 1 || h < 1) {
+        fprintf(stderr, "mystats: nothing to draw (no such device here, or it is switched off in the settings)\n");
+        return 1;
+    }
+    double pad = !strcmp(action, "--render-panel") ? 4 : 10;
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, (int)(w + 2 * pad), (int)(h + 2 * pad));
+    cairo_t *cr = cairo_create(surface);
+    if (is_dark)
+        cairo_set_source_rgb(cr, 0.22, 0.23, 0.25);
+    else
+        cairo_set_source_rgb(cr, 0.86, 0.86, 0.87);
+    cairo_paint(cr);
+    cairo_translate(cr, pad, pad);
+    if (!strcmp(action, "--render-panel"))
+        draw_panel(cr, &m, &c, height, fg, max_width, NULL, NULL, -1, NULL);
+    else
+        draw_popup(cr, &m, &c, is_dark, kind, NULL, 740, NULL, NULL, NULL);
+    cairo_status_t status = cairo_surface_write_to_png(surface, file);
+    cairo_destroy(cr);
+    cairo_surface_destroy(surface);
+    if (status != CAIRO_STATUS_SUCCESS) {
+        fprintf(stderr, "mystats: could not write %s: %s\n", file, cairo_status_to_string(status));
+        return 1;
+    }
+    g_free(settings);
+    return 0;
+}

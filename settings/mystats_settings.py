@@ -1,0 +1,506 @@
+#!/usr/bin/env python3
+"""MyStats shows every device of the computer on the Xfce panel: processor, graphics, memory,
+disks, networks, battery and sensors, each with a live number or chart and a popup of details.
+
+This is its settings window: a process of its own, started from the popup's gear or the panel's
+"Properties", and gone when it is closed. Every setting of the plugin has a row here (a test
+holds that). A change is saved at once and the panel follows it at once.
+"""
+
+import os
+import shutil
+import subprocess
+import sys
+
+__version__ = "0.1.0"
+
+HOMEPAGE = "https://github.com/mylibsystems/mystats"
+CLI = os.environ.get("MYSTATS_CLI") or shutil.which("mystats") or "/usr/local/bin/mystats"
+KINDS = ["cpu", "gpu", "memory", "disk", "network", "sensors", "battery"]
+KIND_TITLES = {"cpu": "Processor", "gpu": "Graphics", "memory": "Memory", "disk": "Disks", "network": "Networks",
+               "sensors": "Sensors", "battery": "Battery"}
+WIDGET_TITLES = {"icon": "Picture", "label": "Name", "mini": "Name over value", "line_chart": "Line chart",
+                 "bar_chart": "Bars", "pie_chart": "Pie", "speed": "Two speeds", "battery": "Battery"}
+# the widgets each kind of device can show on the panel
+WIDGETS = {
+    "cpu": ["icon", "label", "mini", "line_chart", "bar_chart", "pie_chart"],
+    "gpu": ["icon", "label", "mini", "line_chart", "bar_chart", "pie_chart"],
+    "memory": ["icon", "label", "mini", "line_chart", "bar_chart", "pie_chart"],
+    "disk": ["icon", "label", "mini", "line_chart", "bar_chart", "pie_chart", "speed"],
+    "network": ["icon", "label", "mini", "line_chart", "speed"],
+    "battery": ["icon", "label", "mini", "battery", "bar_chart", "pie_chart", "line_chart"],
+    "sensors": ["icon", "label", "mini", "line_chart", "bar_chart"],
+}
+WIDGETS_DOC = "Ticked ones are drawn, from the top of the list to the bottom. The arrows move a row."
+
+
+def kind_page(kind, extra=()):
+    return (kind, KIND_TITLES[kind], [
+        ("On the panel", [
+            (kind, "enabled", "Show " + KIND_TITLES[kind].lower(), "Off removes it from the panel and its popup.", "switch", None),
+            (kind, "widgets", "What is drawn", WIDGETS_DOC, "chooser", WIDGETS[kind]),
+        ]),
+    ] + list(extra))
+
+
+# page id, title in the sidebar, [(group heading, [(section, key, label, explanation, kind, extra)])]
+# kinds: switch, spin (min, max), combo [choices], entry, color, chooser [choices]
+PAGES = [
+    ("general", "General", [
+        ("Measuring", [
+            ("general", "interval_s", "Update every, seconds", "How often everything is read and drawn again. 1 is the liveliest, 2 costs half.", "spin", (1, 60)),
+            ("general", "history", "Points in a chart", "How far back the line charts look: points times the update interval.", "spin", (10, 240)),
+            ("general", "byte_base", "A kilobyte is, bytes", "1024 as disks and memory are sold by Linux tools, 1000 as on the box.", "combo", ["1024", "1000"]),
+        ]),
+        ("Look", [
+            ("general", "theme", "Popup colours", "auto follows the panel: a dark panel gets a dark popup.", "combo", ["auto", "dark", "light"]),
+            ("general", "popup", "A click opens", "device: the clicked device alone. kind: it and the others of its kind, side by side. combined: every device at once.", "combo", ["device", "kind", "combined"]),
+            ("general", "font", "Font", "A font family, like Noto Sans. Empty takes the system's.", "entry", None),
+        ]),
+        ("Order", [
+            ("general", "order", "Order on the panel", "From left to right. The arrows move a row.", "chooser", KINDS),
+        ]),
+    ]),
+    ("panel", "Panel", [
+        ("Room", [
+            ("panel", "max_width_percent", "Widest, % of the screen", "When every device does not fit in this, the strip is drawn tighter by itself: less space, no pictures, shorter names, then one widget for each device.", "spin", (5, 100)),
+        ]),
+        ("Sizes", [
+            ("panel", "spacing_px", "Space between devices, pixels", "", "spin", (0, 64)),
+            ("panel", "chart_width_px", "Width of a line chart, pixels", "", "spin", (12, 200)),
+            ("panel", "bar_width_px", "Width of a bar, pixels", "A single bar is drawn twice as wide.", "spin", (2, 24)),
+            ("panel", "label_size_percent", "Small text, % of the panel's height", "The name over a value.", "spin", (15, 60)),
+            ("panel", "value_size_percent", "Value text, % of the panel's height", "", "spin", (20, 90)),
+        ]),
+    ]),
+    ("popup", "Popup", [
+        ("Cards", [
+            ("popup", "card_width_px", "Width of a card, pixels", "", "spin", (240, 600)),
+            ("popup", "chart_height_px", "Height of a chart, pixels", "", "spin", (24, 240)),
+            ("popup", "top_processes", "Processes listed", "The busiest and the largest, read only while a popup is open. 0 lists none.", "spin", (0, 10)),
+        ]),
+    ]),
+    kind_page("cpu"),
+    kind_page("gpu", [
+        ("Which graphics cards", [
+            ("gpu", "show_asleep", "Show a card that is powered down", "Off: a second graphics card that sleeps leaves the panel until it wakes.", "switch", None),
+        ]),
+    ]),
+    kind_page("memory"),
+    kind_page("disk", [
+        ("Which disks", [
+            ("disk", "ignore", "Never shown", "Device names that start with one of these, separated by semicolons.", "entry", None),
+        ]),
+        ("How often", [
+            ("disk", "mounts_every_s", "Free space read every, seconds", "", "spin", (1, 3600)),
+            ("disk", "temperature_every_s", "Temperature read every, seconds", "Asking a disk too often can keep it from sleeping.", "spin", (1, 3600)),
+        ]),
+        ("Health", [
+            ("disk", "smart", "Show the SMART health", "What each disk says of itself: status, bad sectors, hours powered on. Asked from the system's disk service, which wakes no disk and needs no password.", "switch", None),
+            ("disk", "smart_every_s", "Asked every, seconds", "Only while a popup is open.", "spin", (5, 86400)),
+        ]),
+    ]),
+    kind_page("network", [
+        ("Which networks", [
+            ("network", "show_inactive", "Show networks without a link", "Off: Wi-Fi switched off or a cable pulled out leaves the panel until it is back.", "switch", None),
+            ("network", "show_software", "VPNs as items of their own", "Off: a VPN or tunnel is no device; it is listed on the card of the network it runs over.", "switch", None),
+            ("network", "ignore", "Never shown", "Interface names that start with one of these, separated by semicolons.", "entry", None),
+            ("network", "unit", "Speeds in", "bytes: MB/s. bits: Mb/s, as providers sell it.", "combo", ["bytes", "bits"]),
+        ]),
+    ]),
+    kind_page("battery", [
+        ("Details", [
+            ("battery", "show_percent", "Percentage beside the battery", "", "switch", None),
+            ("battery", "every_s", "Read every, seconds", "While a popup is open it is read at every update.", "spin", (1, 3600)),
+        ]),
+    ]),
+    kind_page("sensors", [
+        ("Which temperature the panel shows", [
+            ("sensors", "sensor", "Sensor", "cpu, hottest, average, or a sensor's name as the popup lists it.", "entry", None),
+        ]),
+        ("How often", [
+            ("sensors", "every_s", "Read every, seconds", "", "spin", (1, 3600)),
+            ("sensors", "rescan_s", "Look for new sensors every, seconds", "Also for graphics cards.", "spin", (1, 86400)),
+        ]),
+    ]),
+    ("devices", "Devices", None),  # every device found, with a switch
+    ("colors", "Colours and Limits", [
+        ("Colours", [
+            ("colors", "accent", "Main colour", "Charts, bars, received and read.", "color", None),
+            ("colors", "second", "Second colour", "Sent, written, the system's share of the processor.", "color", None),
+            ("colors", "ok", "Good", "A charged battery, a connected network.", "color", None),
+            ("colors", "warn", "Warning", "", "color", None),
+            ("colors", "critical", "Critical", "", "color", None),
+        ]),
+        ("When a load changes colour", [
+            ("thresholds", "load_warn", "Warning from, %", "", "spin", (1, 100)),
+            ("thresholds", "load_critical", "Critical from, %", "", "spin", (1, 100)),
+        ]),
+        ("When a temperature changes colour", [
+            ("thresholds", "temp_warn", "Warning from, °C", "", "spin", (1, 150)),
+            ("thresholds", "temp_critical", "Critical from, °C", "Also the top of the temperature chart.", "spin", (1, 150)),
+        ]),
+        ("Battery", [
+            ("thresholds", "battery_low", "Low at, %", "", "spin", (0, 100)),
+        ]),
+    ]),
+    ("about", "About", None),
+]
+PAGE_NAMES = [ident for ident, _title, _groups in PAGES]
+UNLISTED = [("devices", "hidden")]  # set on the Devices page, one switch per device
+
+
+def rows():
+    """Every settings row of the window: (section, key, label, explanation, kind, extra)."""
+    return [row for _ident, _title, groups in PAGES for _heading, group in groups or [] for row in group]
+
+
+def settings_path():
+    return os.environ.get("MYSTATS_SETTINGS") or os.path.join(
+        os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "mystats", "settings.ini")
+
+
+def parse(text):
+    """{section: {key: value}} of a settings file's text."""
+    out, section = {}, None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = out.setdefault(line[1:-1], {})
+        elif section is not None and "=" in line and not line.startswith("#"):
+            key, value = line.split("=", 1)
+            section[key.strip()] = value.strip()
+    return out
+
+
+def defaults(run=subprocess.run):
+    """Every setting with its default, as the plugin itself knows them (``mystats --defaults``)."""
+    return parse(run([CLI, "--defaults"], capture_output=True, text=True, check=True).stdout)
+
+
+def load(path=None, base=None):
+    """The settings file laid over the defaults; keys the plugin does not know are dropped."""
+    out = {section: dict(keys) for section, keys in (base if base is not None else defaults()).items()}
+    try:
+        with open(path or settings_path(), encoding="utf-8") as f:
+            stored = parse(f.read())
+    except OSError:
+        stored = {}
+    for section, keys in stored.items():
+        for key, value in keys.items():
+            if key in out.get(section, {}):
+                out[section][key] = value
+    return out
+
+
+def dump(settings):
+    lines = ["# MyStats settings. Written by the settings window; the panel follows a change at once."]
+    for section, keys in settings.items():
+        lines += ["", f"[{section}]"] + [f"{key}={value}" for key, value in keys.items()]
+    return "\n".join(lines) + "\n"
+
+
+def save(settings, path=None):
+    """Writes the file whole and at once (a new file put in the old one's place)."""
+    path = path or settings_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(dump(settings))
+    os.replace(tmp, path)
+    return path
+
+
+def devices(run=subprocess.run):
+    """[(id like "disk:sdb", name)] of every device the plugin finds now."""
+    try:
+        out = run([CLI, "--devices", "--samples", "1"], capture_output=True, text=True, timeout=20, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return [tuple(line.split("\t")[:2]) for line in out.splitlines() if line.count("\t") >= 2]
+
+
+def hidden_list(text):
+    return [d for d in (part.strip() for part in text.split(";")) if d]
+
+
+def about_rows():
+    return [("Version", __version__),
+            ("Settings file", settings_path()),
+            ("Command", CLI),
+            ("Homepage", HOMEPAGE)]
+
+
+def main():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, GLib, Gtk
+
+    base = defaults()
+    settings = load(base=base)
+    pending = {"source": 0}
+
+    win = Gtk.Window(title="MyStats Settings")
+    win.set_default_size(860, 700)
+    win.set_icon_name("utilities-system-monitor")
+    win.set_border_width(12)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    win.add(box)
+    head = Gtk.Label(xalign=0)
+    head.set_line_wrap(True)
+    head.set_markup(f"<b>MyStats {GLib.markup_escape_text(__version__)}</b>\n"
+                    "Every device of this computer on the panel. A change here is saved and shown at once.")
+    box.pack_start(head, False, False, 0)
+    note = Gtk.Label(xalign=0)
+    note.get_style_context().add_class("dim-label")
+
+    def write():
+        pending["source"] = 0
+        try:
+            note.set_text(f"Saved to {save(settings)}.")
+        except OSError as e:
+            note.set_text(f"Not saved: {e}")
+        return False
+
+    def changed(section, key, value):
+        """One setting changed: remember it, and save a moment later (typing saves once)."""
+        if settings[section].get(key) == value:
+            return
+        settings[section][key] = value
+        if pending["source"]:
+            GLib.source_remove(pending["source"])
+        pending["source"] = GLib.timeout_add(300, write)
+
+    def chooser(section, key, choices):
+        """A list to tick and to put in order: the value is the ticked names, top to bottom."""
+        chosen = [n for n in settings[section][key].replace(",", ";").split(";") if n in choices]
+        order = chosen + [n for n in choices if n not in chosen]
+        frame = Gtk.Frame()
+        listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        frame.add(listbox)
+        everything = section == "general"  # the order of the kinds: nothing to tick
+
+        def value():
+            names = []
+            for row in listbox.get_children():
+                if everything or row.check.get_active():
+                    names.append(row.name)
+            return ";".join(names)
+
+        def move(_button, row, step):
+            at = row.get_index() + step
+            if 0 <= at < len(listbox.get_children()):
+                listbox.remove(row)
+                listbox.insert(row, at)
+                changed(section, key, value())
+
+        for name in order:
+            row = Gtk.ListBoxRow()
+            row.name = name
+            line = Gtk.Box(spacing=8, border_width=4)
+            title = (KIND_TITLES if everything else WIDGET_TITLES).get(name, name)
+            row.check = Gtk.CheckButton(label=title, active=name in chosen)
+            if everything:
+                line.pack_start(Gtk.Label(label=title, xalign=0, margin_start=6), True, True, 0)
+            else:
+                row.check.connect("toggled", lambda _c: changed(section, key, value()))
+                line.pack_start(row.check, True, True, 0)
+            for icon, step, tip in (("go-up-symbolic", -1, "Earlier"), ("go-down-symbolic", 1, "Later")):
+                b = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.MENU)
+                b.set_relief(Gtk.ReliefStyle.NONE)
+                b.set_tooltip_text(tip)
+                b.connect("clicked", move, row, step)
+                line.pack_start(b, False, False, 0)
+            row.add(line)
+            listbox.add(row)
+        frame.set_size_request(250, -1)
+        return frame
+
+    def widget(section, key, kind, extra):
+        """The control of one setting; it reports every change itself."""
+        value = settings[section][key]
+        if kind == "switch":
+            w = Gtk.Switch(active=value.lower() in ("true", "1", "yes", "on"))
+            w.connect("notify::active", lambda s, _p: changed(section, key, "true" if s.get_active() else "false"))
+            return w
+        if kind == "combo":
+            w = Gtk.ComboBoxText()
+            options = list(extra) + ([value] if value not in extra else [])
+            for o in options:
+                w.append_text(o)
+            w.set_active(options.index(value))
+            w.connect("changed", lambda c: changed(section, key, c.get_active_text()))
+            return w
+        if kind == "spin":
+            try:
+                number = int(value)
+            except ValueError:
+                number = int(base[section][key])
+            w = Gtk.SpinButton.new_with_range(extra[0], extra[1], 1)
+            w.set_value(min(max(number, extra[0]), extra[1]))
+            w.set_width_chars(7)
+            w.connect("value-changed", lambda s: changed(section, key, str(s.get_value_as_int())))
+            return w
+        if kind == "color":
+            rgba = Gdk.RGBA()
+            if not rgba.parse(value):
+                rgba.parse(base[section][key])
+            w = Gtk.ColorButton(rgba=rgba, use_alpha=False, title=key)
+
+            def picked(button):
+                c = button.get_rgba()
+                changed(section, key, "#%02X%02X%02X" % (round(c.red * 255), round(c.green * 255), round(c.blue * 255)))
+            w.connect("color-set", picked)
+            return w
+        if kind == "chooser":
+            return chooser(section, key, extra)
+        w = Gtk.Entry(text=value, width_chars=28)
+        w.connect("changed", lambda e: changed(section, key, e.get_text().strip()))
+        return w
+
+    def caption(label, doc):
+        """The row's name with its explanation under it."""
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+        text.pack_start(Gtk.Label(label=label, xalign=0), False, False, 0)
+        if doc:
+            small = Gtk.Label(xalign=0, wrap=True, max_width_chars=52)
+            small.set_markup(f"<small>{GLib.markup_escape_text(doc)}</small>")
+            small.get_style_context().add_class("dim-label")
+            text.pack_start(small, False, False, 0)
+        return text
+
+    def framed_list(page_box, heading):
+        title = Gtk.Label(xalign=0, margin_top=8)
+        title.set_markup(f"<b>{GLib.markup_escape_text(heading)}</b>")
+        page_box.pack_start(title, False, False, 0)
+        frame = Gtk.Frame()
+        listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        frame.add(listbox)
+        page_box.pack_start(frame, False, False, 0)
+        return listbox
+
+    def scrolled(child):
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroll.add(child)
+        return scroll
+
+    def settings_page(groups):
+        page_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, border_width=14)
+        for heading, group in groups:
+            listbox = framed_list(page_box, heading)
+            for section, key, label, doc, kind, extra in group:
+                row = Gtk.Box(spacing=16, border_width=10)
+                row.pack_start(caption(label, doc), True, True, 0)
+                w = widget(section, key, kind, extra)
+                w.set_valign(Gtk.Align.CENTER)
+                row.pack_end(w, False, False, 0)
+                listbox.add(row)
+        return scrolled(page_box)
+
+    def devices_page():
+        """Every device found now, with a switch. A device that comes later is shown by itself."""
+        page_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, border_width=14)
+        intro = Gtk.Label(xalign=0, wrap=True)
+        intro.set_text("Every device is found and shown by itself: a disk that is plugged in appears, a network "
+                       "that loses its link leaves. Switch off the ones you never want to see.")
+        page_box.pack_start(intro, False, False, 0)
+        found = devices()
+        hidden = hidden_list(settings["devices"]["hidden"])
+        known = [ident for ident, _name in found]
+
+        def toggled(switch, _param, ident):
+            now = [d for d in hidden_list(settings["devices"]["hidden"]) if d != ident]
+            if not switch.get_active():
+                now.append(ident)
+            changed("devices", "hidden", ";".join(now))
+
+        for kind in KINDS:
+            mine = [(ident, name) for ident, name in found if ident.split(":")[0] == kind]
+            mine += [(ident, "not connected now") for ident in hidden if ident.split(":")[0] == kind and ident not in known]
+            if not mine:
+                continue
+            listbox = framed_list(page_box, KIND_TITLES[kind])
+            for ident, name in mine:
+                row = Gtk.Box(spacing=16, border_width=10)
+                row.pack_start(caption(name, ident), True, True, 0)
+                w = Gtk.Switch(active=ident not in hidden, valign=Gtk.Align.CENTER)
+                w.connect("notify::active", toggled, ident)
+                row.pack_end(w, False, False, 0)
+                listbox.add(row)
+        return scrolled(page_box)
+
+    def about_page():
+        about = Gtk.Grid(column_spacing=16, row_spacing=8, border_width=18)
+        title = Gtk.Label(xalign=0)
+        title.set_markup(f"<span size='x-large' weight='bold'>MyStats {GLib.markup_escape_text(__version__)}</span>")
+        about.attach(title, 0, 0, 2, 1)
+        what = Gtk.Label(label=(__doc__ or "").strip().split("\n\n")[0].replace("\n", " "), xalign=0)
+        what.set_line_wrap(True)
+        about.attach(what, 0, 1, 2, 1)
+        for r, (label, value) in enumerate(about_rows(), start=2):
+            about.attach(Gtk.Label(label=label, xalign=0), 0, r, 1, 1)
+            v = Gtk.Label(label=value, xalign=0, selectable=True)
+            v.set_line_wrap(True)
+            about.attach(v, 1, r, 1, 1)
+        return about
+
+    stack = Gtk.Stack(hexpand=True, vexpand=True)
+
+    def fill():
+        for ident, title, groups in PAGES:
+            child = settings_page(groups) if groups else devices_page() if ident == "devices" else about_page()
+            stack.add_titled(child, ident, title)
+
+    fill()
+    sidebar = Gtk.StackSidebar(stack=stack)
+    sidebar.set_size_request(180, -1)
+    body = Gtk.Box(spacing=0)
+    body.pack_start(sidebar, False, False, 0)
+    body.pack_start(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), False, False, 0)
+    body.pack_start(stack, True, True, 0)
+    outer = Gtk.Frame()
+    outer.add(body)
+    box.pack_start(outer, True, True, 0)
+    box.pack_start(note, False, False, 0)
+
+    def restore_defaults(_button):
+        """Every setting back at its default, saved at once. Hidden devices are shown again."""
+        visible = stack.get_visible_child_name()
+        for section, keys in base.items():
+            settings[section] = dict(keys)
+        for child in stack.get_children():
+            stack.remove(child)
+        fill()
+        stack.show_all()
+        stack.set_visible_child_name(visible)
+        write()
+        note.set_text("Every setting is back at its default.")
+
+    buttons = Gtk.Box(spacing=8)
+    box.pack_start(buttons, False, False, 0)
+    for label, icon, handler, end in (("Defaults", "edit-undo", restore_defaults, False),
+                                      ("Close", "window-close", lambda _b: win.close(), True)):
+        b = Gtk.Button(label=label, image=Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON), always_show_image=True)
+        b.connect("clicked", handler)
+        (buttons.pack_end if end else buttons.pack_start)(b, False, False, 0)
+
+    def closing(*_args):
+        if pending["source"]:
+            GLib.source_remove(pending["source"])
+            write()
+        Gtk.main_quit()
+
+    win.connect("destroy", closing)
+    win.show_all()
+    if len(sys.argv) > 1 and sys.argv[1] in PAGE_NAMES:
+        stack.set_visible_child_name(sys.argv[1])
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    if "--version" in sys.argv:
+        print(__version__)
+        sys.exit(0)
+    sys.exit(main())

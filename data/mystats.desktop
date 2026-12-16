@@ -1,0 +1,10 @@
+[Xfce Panel]
+Type=X-XFCE-PanelPlugin
+Encoding=UTF-8
+Name=MyStats
+Comment=Every device of the computer, live: processor, graphics, memory, disks, networks, battery, sensors
+Icon=utilities-system-monitor
+X-XFCE-Module=mystats
+X-XFCE-Internal=FALSE
+X-XFCE-Unique=TRUE
+X-XFCE-API=2.0

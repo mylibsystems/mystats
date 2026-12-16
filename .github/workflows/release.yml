@@ -1,0 +1,120 @@
+name: Release
+
+# Every push to main is a release candidate (`make release` commits and pushes). The plugin and the
+# command are built with warnings as errors and the test-suite runs first (a made-up /proc and /sys
+# in a temp folder); then, if the Conventional Commits since the last tag call for a new version
+# (feat → minor, fix → patch, breaking → major), commitizen bumps it in .cz.toml, src/version.h and
+# the settings window, updates CHANGELOG.md, tags v<version> and pushes the bump commit back.
+# The bundle (make dist: the sources of the tagged tree plus the built plugin, and its sha256) is
+# built at that version, unpacked and smoke-tested (make dist-check), and a GitHub Release
+# v<version> carries it.
+#
+# A push whose HEAD is already tagged skips the bump and releases that tag. A push with nothing
+# releasable (docs, chore) only builds and runs the tests. "Run workflow" (workflow_dispatch) builds
+# and checks the bundle of the current version without bumping or releasing.
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write # push the bump commit + tag, create the release
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_name }} # the branch, not a detached HEAD, so the bump can be pushed back
+          fetch-depth: 0 # full history + tags for commitizen
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install the build libraries, the GTK bindings, a font and commitizen
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gcc make pkg-config libgtk-3-dev libxfce4panel-2.0-dev libxfce4ui-2-dev \
+            python3-gi gir1.2-gtk-3.0 fonts-dejavu-core shellcheck pipx
+          pipx install commitizen
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build (warnings are errors) and lint
+        run: make build lint CFLAGS="-Os -Werror"
+
+      - name: Tests
+        run: |
+          set -o pipefail
+          if ! make test 2>&1 | tee test.log; then
+            # Job logs need a sign-in; annotations are public, so the failure is readable via the API.
+            msg="$(tail -n 60 test.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+            echo "::error title=make test failed::$msg"
+            exit 1
+          fi
+
+      - name: Decide what this run does
+        id: plan
+        run: |
+          current="$(cz version -p)"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            action=dry
+          elif [ "$(git describe --tags --exact-match HEAD 2>/dev/null || true)" = "v$current" ]; then
+            action=tagged
+          elif cz bump --dry-run --yes; then
+            action=bump
+          else
+            action=none
+          fi
+          echo "action=$action" >> "$GITHUB_OUTPUT"
+          echo "::notice::action=$action (version before this run: $current)"
+
+      - name: Bump the version, tag and push the bump commit
+        if: steps.plan.outputs.action == 'bump'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          make bump
+          git push origin HEAD:${{ github.ref_name }}
+          git push origin --tags
+
+      - name: Build and check the bundle at this version
+        if: steps.plan.outputs.action != 'none'
+        run: make dist dist-check CFLAGS="-Os -Werror"
+
+      - name: Keep the build as a workflow artifact
+        if: steps.plan.outputs.action != 'none'
+        uses: actions/upload-artifact@v7
+        with:
+          name: mystats-${{ github.sha }}
+          path: dist/mystats-*.tar.gz*
+          if-no-files-found: error
+
+      - name: Publish the GitHub Release
+        if: steps.plan.outputs.action == 'bump' || steps.plan.outputs.action == 'tagged'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(cz version -p)"
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "Release v$version already exists, nothing to publish."
+            exit 0
+          fi
+          cz changelog "v$version" --dry-run > release_notes.md || true
+          [ -s release_notes.md ] || echo "Release v$version" > release_notes.md
+          {
+            echo
+            echo "## Install (Xubuntu, x86-64)"
+            echo
+            echo '```bash'
+            echo "tar xzf mystats-$version-linux-x86_64.tar.gz && cd mystats-$version-linux-x86_64"
+            echo "sudo ./install.sh"
+            echo '```'
+            echo
+            echo "The plugin is put on the panel; an installed older version is replaced and restarted."
+          } >> release_notes.md
+          gh release create "v$version" dist/mystats-*.tar.gz* --title "v$version" --notes-file release_notes.md

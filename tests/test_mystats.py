@@ -1,0 +1,328 @@
+"""MyStats against a made-up computer (tests/fixture.py). Nothing here reads this computer's
+/proc or /sys, opens a window or touches the settings file of the user."""
+
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tests import fixture
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+CLI = os.path.join(REPO, "build", "mystats")
+os.environ["MYSTATS_CLI"] = CLI
+sys.path.insert(0, os.path.join(REPO, "settings"))
+import mystats_settings as ui  # noqa: E402
+
+MB = 1024 * 1024
+
+
+class Machine(unittest.TestCase):
+    """Two samples of the made-up computer, two seconds apart."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.first = os.path.join(self.tmp.name, "first")
+        self.second = os.path.join(self.tmp.name, "second")
+        self.settings = os.path.join(self.tmp.name, "settings.ini")
+
+    def machine(self, first=None, second=None):
+        fixture.build(self.first, **(first or {}))
+        fixture.build(self.second, later=True, **(second if second is not None else first or {}))
+
+    def run_cli(self, *args, check=True):
+        return subprocess.run([CLI, "--settings", self.settings, "--root", self.first, "--root2", self.second,
+                               "--dt", "2", "--wait", "0", *args], capture_output=True, text=True, check=check)
+
+    def dump(self):
+        out = {}
+        for line in self.run_cli("--dump").stdout.splitlines():
+            key, _, value = line.partition("=")
+            out[key] = value
+        return out
+
+    def set(self, **sections):
+        settings = ui.load(self.settings)
+        for section, keys in sections.items():
+            settings[section].update(keys)
+        ui.save(settings, self.settings)
+
+
+class CollectTest(Machine):
+    def test_the_processor(self):
+        self.machine()
+        d = self.dump()
+        self.assertEqual(d["cpu.model"], "Intel Core i5-0000U")
+        self.assertEqual(d["cpu.cores"], "2")
+        # core 0: 100 of 200 ticks busy; core 1: idle; together 100 of 400
+        self.assertEqual((d["cpu.core0"], d["cpu.core1"], d["cpu.total"]), ("50.0", "0.0", "25.0"))
+        self.assertEqual((d["cpu.user"], d["cpu.sys"]), ("20.0", "5.0"))
+        self.assertEqual((d["cpu.mhz"], d["cpu.mhz_max"]), ("2000", "3000"))
+        self.assertEqual(d["cpu.load"], "1.50 1.00 0.50")
+        self.assertEqual(d["cpu.temp"], "61.0")
+
+    def test_the_memory(self):
+        self.machine()
+        d = self.dump()
+        kb = 1024
+        self.assertEqual(int(d["memory.total"]), 8000000 * kb)
+        self.assertEqual(int(d["memory.used"]), 3000000 * kb)            # total - available
+        self.assertEqual(int(d["memory.cache"]), 3400000 * kb)           # buffers + cached + reclaimable - shared
+        self.assertEqual(int(d["memory.app"]), (8000000 - 1000000 - 3400000) * kb)
+        self.assertEqual(int(d["memory.swap_used"]), 500000 * kb)
+        self.assertEqual(d["memory.pct"], "37.5")
+
+    def test_the_disks_and_their_rates(self):
+        self.machine()
+        d = self.dump()
+        self.assertEqual((d["disk.sda.bus"], d["disk.sda.tag"], d["disk.sda.model"]), ("SATA", "HDD", "FAKE HDD 500"))
+        self.assertEqual((d["disk.sdb.bus"], d["disk.sdb.tag"]), ("USB", "DATA"))
+        self.assertEqual(int(d["disk.sda.size"]), 1000000000 * 512)
+        # 8192 sectors read and 4096 written in two seconds
+        self.assertEqual((d["disk.sda.read_bps"], d["disk.sda.write_bps"]), (str(8192 * 512 // 2), str(4096 * 512 // 2)))
+        self.assertEqual((d["disk.sdb.read_bps"], d["disk.sdb.write_bps"]), ("0", "0"))
+        self.assertEqual(d["disk.sda.temp"], "33.0")
+        self.assertEqual(d["disk.sdb.temp"], "-1.0")
+        self.assertEqual(d["disk.sda.mount0"], "sda1 / ext4")
+        self.assertNotIn("disk.sda.mount1", d)  # a folder of it mounted a second time is not a second volume
+        self.assertEqual(d["disk.sdb.mount0"], "sdb1 /mnt/data vfat")
+        self.assertFalse([k for k in d if k.startswith(("disk.loop", "disk.sr"))])
+
+    def test_a_disk_that_is_plugged_in_appears_and_one_pulled_out_goes(self):
+        self.machine(first={"usb_disk": False}, second={"usb_disk": True})
+        self.assertEqual(self.dump()["disk.sdb.visible"], "1")
+        self.tmp.cleanup()
+        self.setUp()
+        self.machine(first={"usb_disk": True}, second={"usb_disk": False})
+        d = self.dump()
+        self.assertIn("disk.sda.size", d)
+        self.assertFalse([k for k in d if k.startswith("disk.sdb")])
+
+    def test_the_networks(self):
+        self.machine()
+        d = self.dump()
+        self.assertEqual((d["network.eth0.type"], d["network.eth0.up"], d["network.eth0.speed"]), ("ethernet", "1", "1000"))
+        self.assertEqual((d["network.eth0.rx_bps"], d["network.eth0.tx_bps"]), (str(MB), str(MB // 2)))
+        self.assertEqual(d["network.wlan0.type"], "wifi")
+        self.assertFalse([k for k in d if k.startswith("network.lo")])
+
+    def test_a_network_without_a_link_is_not_shown_until_it_has_one(self):
+        self.machine()
+        d = self.dump()
+        self.assertEqual((d["network.eth0.visible"], d["network.wlan0.visible"]), ("1", "0"))
+        self.assertNotIn("network:wlan0\twlan0 (wifi, no link)\tshown", self.run_cli("--devices").stdout)
+        self.tmp.cleanup()
+        self.setUp()
+        self.machine(first={"wifi_link": False}, second={"wifi_link": True})
+        d = self.dump()
+        self.assertEqual((d["network.wlan0.visible"], d["network.wlan0.quality"]), ("1", "50"))
+
+    def test_a_vpn_is_no_device_of_its_own(self):
+        self.machine()
+        d = self.dump()
+        self.assertEqual((d["network.tun0.type"], d["network.tun0.software"], d["network.tun0.visible"]), ("vpn", "1", "0"))
+        self.assertEqual((d["network.eth0.software"], d["network.tun0.rx_bps"]), ("0", "1000"))
+        with_vpn = self.card_height("network")
+        self.set(network={"ignore": "lo;tun"})
+        self.assertLess(self.card_height("network"), with_vpn)  # the card of the network in use carries the VPN's rows
+        self.set(network={"ignore": "lo", "show_software": "true"})
+        self.assertEqual(self.dump()["network.tun0.visible"], "1")
+
+    def card_height(self, kind):
+        png = os.path.join(self.tmp.name, "card.png")
+        self.run_cli("--render-popup", kind, png)
+        with open(png, "rb") as f:
+            return struct.unpack(">II", f.read()[16:24])[1]
+
+    def test_a_network_without_a_link_is_shown_when_the_settings_say_so(self):
+        self.machine()
+        self.set(network={"show_inactive": "true"})
+        self.assertEqual(self.dump()["network.wlan0.visible"], "1")
+
+    def test_a_graphics_card_that_is_powered_down_is_not_shown_and_not_asked(self):
+        self.machine()
+        d = self.dump()
+        self.assertEqual((d["gpu.card0.vendor"], d["gpu.card0.name"], d["gpu.card0.busy"]), ("AMD", "Radeon Fake 9000", "42.0"))
+        self.assertIn("gpu:card0\tRadeon Fake 9000\tshown", self.run_cli("--devices").stdout)
+        self.tmp.cleanup()
+        self.setUp()
+        self.machine(first={"gpu_asleep": True})
+        d = self.dump()
+        self.assertEqual((d["gpu.card0.asleep"], d["gpu.card0.busy"]), ("1", "-1.0"))
+        self.assertIn("gpu:card0\tRadeon Fake 9000\thidden", self.run_cli("--devices").stdout)
+        self.set(gpu={"show_asleep": "true"})
+        self.assertIn("gpu:card0\tRadeon Fake 9000\tshown", self.run_cli("--devices").stdout)
+
+    def test_the_battery(self):
+        self.machine()
+        d = self.dump()
+        self.assertEqual((d["battery.BAT0.pct"], d["battery.BAT0.status"]), ("50", "Discharging"))
+        self.assertEqual((d["battery.BAT0.watts"], d["battery.BAT0.hours"]), ("10.00", "2.00"))  # 20 Wh at 10 W
+        self.assertEqual((d["battery.BAT0.health"], d["battery.BAT0.wh_full"]), ("80.0", "40.00"))
+        self.assertEqual(d["battery.ac"], "0")
+        self.assertEqual(d["battery.device0"], "Mouser M1 20")
+
+    def test_the_sensors(self):
+        self.machine()
+        d = self.dump()
+        self.assertEqual(d["sensors.main"], "61.0")
+        self.assertEqual(d["sensors.C.CPU Core 0"], "59.0")
+        self.assertEqual(d["sensors.C.Thermal zone 1"], "-1.0")  # 127 °C: nothing is connected there
+        self.assertEqual(d["sensors.C.Thermal zone 2"], "80.0")
+        self.assertEqual(d["sensors.C.Disk sda"], "33.0")
+        self.assertEqual(d["sensors.R.Fan 1 (thinkpad)"], "2400.0")
+
+    def test_the_sensor_on_the_panel_is_a_setting(self):
+        self.machine()
+        self.set(sensors={"sensor": "hottest"})
+        self.assertEqual(self.dump()["sensors.main"], "80.0")
+        self.set(sensors={"sensor": "Disk sda"})
+        self.assertEqual(self.dump()["sensors.main"], "33.0")
+
+    def test_the_largest_process(self):
+        self.machine()
+        self.assertEqual(self.dump()["top.memory0"], f"worker {5000 * os.sysconf('SC_PAGESIZE')}")
+
+
+class SettingsTest(Machine):
+    def test_a_hidden_device_is_hidden_and_the_others_stay(self):
+        self.machine()
+        self.set(devices={"hidden": "disk:sdb"})
+        d = self.dump()
+        self.assertEqual((d["disk.sda.visible"], d["disk.sdb.visible"]), ("1", "0"))
+        self.assertIn("disk:sdb\tDATA (FAKE STICK, USB)\thidden", self.run_cli("--devices").stdout)
+
+    def test_a_kind_that_is_ignored_by_name(self):
+        self.machine()
+        self.set(disk={"ignore": "loop;sr;sdb"}, network={"ignore": "lo;eth"})
+        d = self.dump()
+        self.assertFalse([k for k in d if k.startswith(("disk.sdb", "network.eth0"))])
+
+    def test_the_settings_file_of_the_window_is_read_by_the_plugin(self):
+        self.machine()
+        self.set(cpu={"enabled": "false"}, memory={"enabled": "false"}, gpu={"enabled": "false"}, disk={"enabled": "false"},
+                 network={"enabled": "false"}, battery={"enabled": "false"}, sensors={"enabled": "false"})
+        self.assertEqual(self.run_cli("--devices").stdout, "")
+        png = os.path.join(self.tmp.name, "none.png")
+        self.assertEqual(self.run_cli("--render-panel", png, check=False).returncode, 1)
+
+    def test_a_broken_settings_file_reads_as_the_defaults(self):
+        self.machine()
+        with open(self.settings, "w", encoding="utf-8") as f:
+            f.write("this is not a settings file\n[general\ninterval_s=banana\n")
+        self.assertEqual(self.dump()["cpu.total"], "25.0")
+
+
+class PictureTest(Machine):
+    def size(self, *args):
+        png = os.path.join(self.tmp.name, "out.png")
+        self.run_cli(*args, png)
+        with open(png, "rb") as f:
+            data = f.read()
+        self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+        return struct.unpack(">II", data[16:24])
+
+    def test_the_panel_strip_and_every_popup_are_painted(self):
+        self.machine()
+        width, height = self.size("--render-panel")
+        self.assertEqual(height, 24 + 8)
+        self.assertGreater(width, 200)
+        for kind in ("cpu", "gpu", "memory", "disk", "network", "battery", "sensors", "all"):
+            w, h = self.size("--render-popup", kind)
+            self.assertGreaterEqual(w, 300, kind)
+            self.assertGreater(h, 100, kind)
+
+    def test_the_strip_draws_itself_tighter_to_fit(self):
+        self.machine()
+        free, _ = self.size("--render-panel")
+        last = free
+        for room in (free - 40, free - 120, free // 2):
+            width, _ = self.size("--max-width", str(room), "--render-panel")
+            self.assertLessEqual(width, last)
+            last = width
+        self.assertLess(last, free * 0.75)
+
+    def test_a_device_that_goes_takes_its_place_on_the_panel_with_it(self):
+        self.machine()
+        with_stick, _ = self.size("--render-panel")
+        self.tmp.cleanup()
+        self.setUp()
+        self.machine(first={"usb_disk": True}, second={"usb_disk": False})
+        self.assertLess(self.size("--render-panel")[0], with_stick)
+
+    def test_the_cards_of_one_kind_flow_side_by_side_and_wrap(self):
+        self.machine()
+        one, _ = self.size("--render-popup", "cpu")
+        two, _ = self.size("--render-popup", "disk")  # two disks: taller than the screen allows in one column
+        self.set(popup={"card_width_px": "400"})
+        wide, _ = self.size("--render-popup", "cpu")
+        self.assertEqual(wide - one, 100)
+        self.assertGreaterEqual(two, one)
+
+    def test_an_unknown_kind_is_refused(self):
+        self.machine()
+        self.assertEqual(self.run_cli("--render-popup", "toaster", os.path.join(self.tmp.name, "x.png"), check=False).returncode, 2)
+
+
+class SettingsWindowTest(unittest.TestCase):
+    """The table of rows of the settings window (the window itself needs a display and is not opened)."""
+
+    def test_every_setting_has_exactly_one_row(self):
+        shown = [(section, key) for section, key, *_ in ui.rows()] + ui.UNLISTED
+        every = [(section, key) for section, keys in ui.defaults().items() for key in keys]
+        self.assertEqual(sorted(shown), sorted(every))
+
+    def test_every_row_has_a_control_that_takes_its_default(self):
+        defaults = ui.defaults()
+        for section, key, label, _doc, kind, extra in ui.rows():
+            value, where = defaults[section][key], f"{section}.{key}"
+            self.assertTrue(label, where)
+            if kind == "switch":
+                self.assertIn(value, ("true", "false"), where)
+            elif kind == "spin":
+                self.assertTrue(extra[0] <= int(value) <= extra[1], where)
+            elif kind == "combo":
+                self.assertIn(value, extra, where)
+            elif kind == "chooser":
+                for name in value.split(";"):
+                    self.assertIn(name, extra, where)
+            elif kind == "color":
+                self.assertRegex(value, r"^#[0-9A-F]{6}$", where)
+            else:
+                self.assertEqual(kind, "entry", where)
+
+    def test_a_saved_file_is_read_back_and_unknown_keys_are_dropped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "deep", "settings.ini")
+            settings = ui.load(path)
+            self.assertEqual(settings, ui.defaults())
+            settings["general"]["interval_s"] = "5"
+            settings["devices"]["hidden"] = "disk:sdb;network:tun0"
+            ui.save(settings, path)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write("\n[general]\nnot_a_setting=1\n[nowhere]\nx=1\n")
+            again = ui.load(path)
+            self.assertEqual((again["general"]["interval_s"], again["devices"]["hidden"]), ("5", "disk:sdb;network:tun0"))
+            self.assertNotIn("not_a_setting", again["general"])
+            self.assertNotIn("nowhere", again)
+            self.assertEqual(ui.hidden_list(again["devices"]["hidden"]), ["disk:sdb", "network:tun0"])
+
+    def test_the_pages(self):
+        self.assertEqual(len(set(ui.PAGE_NAMES)), len(ui.PAGE_NAMES))
+        for name in ("general", "panel", "popup", "cpu", "gpu", "memory", "disk", "network", "battery", "sensors", "devices", "about"):
+            self.assertIn(name, ui.PAGE_NAMES)
+
+    def test_one_version_everywhere(self):
+        cli = subprocess.run([CLI, "--version"], capture_output=True, text=True, check=True).stdout.strip()
+        with open(os.path.join(REPO, ".cz.toml"), encoding="utf-8") as f:
+            cz = [line.split('"')[1] for line in f if line.startswith("version = ")][0]
+        self.assertEqual((cli, cz), (ui.__version__, ui.__version__))
+        self.assertEqual(dict(ui.about_rows())["Version"], ui.__version__)
+
+
+if __name__ == "__main__":
+    unittest.main()

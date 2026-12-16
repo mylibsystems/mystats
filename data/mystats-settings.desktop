@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=MyStats Settings
+Comment=What the MyStats panel plugin shows and how
+Exec=@BIN@/mystats-settings
+Icon=utilities-system-monitor
+Categories=Settings;System;Monitor;

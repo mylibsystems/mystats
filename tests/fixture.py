@@ -1,0 +1,143 @@
+"""A made-up computer: the /proc and /sys files MyStats reads, written into a temp folder.
+
+Two samples of it (``build(folder)`` and ``build(folder, later=True)``) are two seconds apart:
+the counters of the second one have moved by known amounts, so every rate has one right answer.
+"""
+
+import os
+
+MB = 1024 * 1024
+
+
+def write(root, path, text):
+    full = os.path.join(root, path.lstrip("/"))
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "w", encoding="utf-8") as f:
+        f.write(text if text.endswith("\n") else text + "\n")
+
+
+def link(root, path, target):
+    full = os.path.join(root, path.lstrip("/"))
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    os.symlink(target, full)
+
+
+def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False):
+    step = 1 if later else 0
+    # two cores; between the samples: core 0 half busy, core 1 idle
+    #                 user nice system idle iowait irq softirq steal
+    cpu0 = (1000 + 80 * step, 0, 500 + 20 * step, 8000 + 100 * step, 100, 0, 0, 0)
+    cpu1 = (1000, 0, 500, 8000 + 200 * step, 100, 0, 0, 0)
+    total = tuple(a + b for a, b in zip(cpu0, cpu1))
+    write(root, "/proc/stat", "\n".join(f"{name} " + " ".join(map(str, v))
+                                         for name, v in (("cpu ", total), ("cpu0", cpu0), ("cpu1", cpu1))) + "\nintr 1 2 3\n")
+    write(root, "/proc/loadavg", "1.50 1.00 0.50 2/300 4242")
+    write(root, "/proc/uptime", "90000.00 100000.00")
+    write(root, "/proc/cpuinfo", "processor\t: 0\nmodel name\t: Intel(R) Core(TM) i5-0000U CPU @ 2.00GHz\n")
+    write(root, "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq", "3000000")
+    for core in (0, 1):
+        write(root, f"/sys/devices/system/cpu/cpu{core}/cpufreq/scaling_cur_freq", str(1500000 + core * 1000000))
+    write(root, "/proc/meminfo", "\n".join([
+        "MemTotal:        8000000 kB", "MemFree:         1000000 kB", "MemAvailable:    5000000 kB",
+        "Buffers:          200000 kB", "Cached:          3000000 kB", "SwapCached:       999999 kB",
+        "Shmem:            100000 kB", "SReclaimable:     300000 kB", "SwapTotal:       2000000 kB",
+        "SwapFree:        1500000 kB"]))
+
+    # disks: sda inside (rotating, SATA), sdb on USB with the label DATA, loop0 never shown
+    def disk(name, sectors, model, where, rotational, removable, read, written):
+        base = f"/sys/devices/{where}/block/{name}"
+        write(root, f"{base}/size", str(sectors))
+        write(root, f"{base}/removable", str(removable))
+        write(root, f"{base}/queue/rotational", str(rotational))
+        write(root, f"{base}/device/model", model)
+        write(root, f"{base}/stat", f"100 0 {read} 50 200 0 {written} 70 0 {300 + 500 * step} 120")
+        write(root, f"{base}/{name}1/size", str(sectors - 2048))
+        link(root, f"/sys/block/{name}", f"../devices/{where}/block/{name}")
+    disk("sda", 1000000000, "FAKE HDD 500", "pci0000:00/ata1/host0", 1, 0, 2048 * (1 + 4 * step), 4096 * (1 + step))
+    if usb_disk:
+        disk("sdb", 200000000, "FAKE STICK", "pci0000:00/usb1/1-1/host6", 0, 1, 1000, 2000)
+        link(root, "/dev/disk/by-label/DATA", "../../sdb1")
+        os.makedirs(os.path.join(root, "mnt/data"), exist_ok=True)
+    write(root, "/sys/block/loop0/size", "4096")
+    write(root, "/sys/block/loop0/stat", "1 0 8 0 0 0 0 0 0 0 0")
+    write(root, "/sys/block/sr0/size", "0")
+    mounts = ["30 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw",
+              "31 30 0:21 / /proc rw - proc proc rw",
+              "32 30 7:0 / /snap/thing/1 ro - squashfs /dev/loop0 ro",
+              "34 30 8:1 /home/sub /mnt/again rw - ext4 /dev/sda1 rw"]
+    if usb_disk:
+        mounts.append("33 30 8:17 / /mnt/data rw - vfat /dev/sdb1 rw")
+    write(root, "/proc/self/mountinfo", "\n".join(mounts))
+
+    # networks: eth0 with a link, wlan0 (wireless) with or without one, lo never shown
+    def net(name, kind, carrier, rx, tx):
+        write(root, f"/sys/class/net/{name}/type", "1")
+        if carrier is None:
+            pass  # an interface that is down: reading its carrier fails
+        else:
+            write(root, f"/sys/class/net/{name}/carrier", str(carrier))
+        write(root, f"/sys/class/net/{name}/operstate", "up" if carrier else "down")
+        write(root, f"/sys/class/net/{name}/address", "02:00:00:00:00:01")
+        write(root, f"/sys/class/net/{name}/mtu", "1500")
+        if kind == "wifi":
+            os.makedirs(os.path.join(root, f"sys/class/net/{name}/wireless"), exist_ok=True)
+        else:
+            write(root, f"/sys/class/net/{name}/speed", "1000")
+            write(root, f"/sys/class/net/{name}/duplex", "full")
+        return f"{name:>6}: {rx} 10 0 0 0 0 0 0 {tx} 10 0 0 0 0 0 0"
+    lines = ["Inter-|   Receive                                                |  Transmit",
+             " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed",
+             "    lo: 5000 10 0 0 0 0 0 0 5000 10 0 0 0 0 0 0",
+             net("eth0", "ethernet", 1, 1000000 + 2 * MB * step, 500000 + MB * step),
+             net("wlan0", "wifi", 1 if wifi_link else None, 100, 100),
+             net("tun0", "vpn", 1, 4000 + 2000 * step, 3000)]
+    write(root, "/sys/class/net/tun0/tun_flags", "0x1001")
+    for hardware in ("eth0", "wlan0"):  # a real card hangs on a bus
+        os.makedirs(os.path.join(root, f"sys/devices/pci0000:00/{hardware}"), exist_ok=True)
+        if not os.path.lexists(os.path.join(root, f"sys/class/net/{hardware}/device")):
+            link(root, f"/sys/class/net/{hardware}/device", f"../../../devices/pci0000:00/{hardware}")
+    write(root, "/proc/net/dev", "\n".join(lines))
+    write(root, "/proc/net/wireless", "Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE\n"
+                                      " face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22\n"
+                                      " wlan0: 0000   35.  -75.  -256        0      0      0      0      0        0")
+
+    # power: a battery that discharges at 10 W with 20 Wh left, mains unplugged, a mouse
+    write(root, "/sys/class/power_supply/BAT0/uevent", "\n".join([
+        "POWER_SUPPLY_NAME=BAT0", "POWER_SUPPLY_TYPE=Battery", "POWER_SUPPLY_STATUS=Discharging", "POWER_SUPPLY_PRESENT=1",
+        "POWER_SUPPLY_CYCLE_COUNT=120", "POWER_SUPPLY_VOLTAGE_MIN_DESIGN=10000000", "POWER_SUPPLY_VOLTAGE_NOW=11000000",
+        "POWER_SUPPLY_POWER_NOW=10000000", "POWER_SUPPLY_ENERGY_FULL_DESIGN=50000000", "POWER_SUPPLY_ENERGY_FULL=40000000",
+        "POWER_SUPPLY_ENERGY_NOW=20000000", "POWER_SUPPLY_CAPACITY=50", "POWER_SUPPLY_MODEL_NAME=Primary",
+        "POWER_SUPPLY_MANUFACTURER=Fake"]))
+    write(root, "/sys/class/power_supply/AC/uevent", "POWER_SUPPLY_NAME=AC\nPOWER_SUPPLY_TYPE=Mains\nPOWER_SUPPLY_ONLINE=0")
+    write(root, "/sys/class/power_supply/mouse/uevent", "\n".join([
+        "POWER_SUPPLY_NAME=mouse", "POWER_SUPPLY_TYPE=Battery", "POWER_SUPPLY_SCOPE=Device", "POWER_SUPPLY_CAPACITY=20",
+        "POWER_SUPPLY_MODEL_NAME=M1", "POWER_SUPPLY_MANUFACTURER=Mouser"]))
+
+    # sensors: the processor, a zone with nothing behind it (127 °C), the disk's own, a fan
+    write(root, "/sys/class/hwmon/hwmon0/name", "coretemp")
+    write(root, "/sys/class/hwmon/hwmon0/temp1_input", "61000")
+    write(root, "/sys/class/hwmon/hwmon0/temp1_label", "Package id 0")
+    write(root, "/sys/class/hwmon/hwmon0/temp2_input", "59000")
+    write(root, "/sys/class/hwmon/hwmon0/temp2_label", "Core 0")
+    write(root, "/sys/class/hwmon/hwmon1/name", "acpitz")
+    write(root, "/sys/class/hwmon/hwmon1/temp1_input", "127000")
+    write(root, "/sys/class/hwmon/hwmon1/temp2_input", "80000")
+    write(root, "/sys/class/hwmon/hwmon2/name", "drivetemp")
+    write(root, "/sys/class/hwmon/hwmon2/temp1_input", "33000")
+    os.makedirs(os.path.join(root, "sys/class/hwmon/hwmon2/device/block/sda"), exist_ok=True)
+    write(root, "/sys/class/hwmon/hwmon3/name", "thinkpad")
+    write(root, "/sys/class/hwmon/hwmon3/fan1_input", "2400")
+
+    # graphics: one card that says how busy it is, awake or powered down
+    write(root, "/sys/class/drm/card0/device/vendor", "0x1002")
+    write(root, "/sys/class/drm/card0/device/device", "0x1234")
+    write(root, "/sys/class/drm/card0/device/power/runtime_status", "suspended" if gpu_asleep else "active")
+    write(root, "/sys/class/drm/card0/device/gpu_busy_percent", "42")
+    write(root, "/sys/class/drm/card0/device/mem_info_vram_total", str(2048 * MB))
+    write(root, "/sys/class/drm/card0/device/mem_info_vram_used", str(512 * MB))
+    write(root, "/usr/share/misc/pci.ids", "# made up\n1002  Advanced Micro Devices, Inc. [AMD/ATI]\n\t1234  Thing [Radeon Fake 9000]\n8086  Intel\n")
+
+    # one process, for the popup's lists
+    stat = "4242 (worker) S 1 1 1 0 -1 0 0 0 0 0 {u} {s} 0 0 20 0 1 0 100 1000000 5000 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0"
+    write(root, "/proc/4242/stat", stat.format(u=100 + 100 * step, s=50))
+    return root

@@ -1,0 +1,41 @@
+/* MyStats settings: an ini file (~/.config/mystats/settings.ini) the settings window writes and
+ * the panel plugin reads again whenever it changes. Every number of the app is a key here. */
+#ifndef MYSTATS_CONFIG_H
+#define MYSTATS_CONFIG_H
+#include "model.h"
+
+typedef struct {
+    double r, g, b, a;
+} Rgba;
+
+typedef struct {
+    const char *section, *key, *value;
+} ConfigDefault;
+
+typedef struct {
+    int interval_s, history, byte_base;
+    char theme[8], popup[10], font[64];
+    Kind order[K_COUNT];
+    int n_order;
+    int max_width_pct, spacing, chart_w, bar_w, label_pct, value_pct;
+    int card_w, top_n, chart_h;
+    gboolean enabled[K_COUNT];
+    char widgets[K_COUNT][96];
+    char disk_ignore[160], net_ignore[160], net_unit[8], sensor[64], hidden[1024];
+    gboolean disk_smart;
+    int smart_every_s;
+    int mounts_every_s, disk_temp_every_s, battery_every_s, sensors_every_s, sensors_rescan_s;
+    gboolean net_show_inactive, net_show_software, bat_percent, gpu_show_asleep;
+    double load_warn, load_crit, temp_warn, temp_crit, bat_low;
+    Rgba accent, second, ok, warn, crit;
+} Config;
+
+extern const ConfigDefault CONFIG_DEFAULTS[];
+extern const int CONFIG_DEFAULTS_N;
+
+char *config_path(void);                          /* newly allocated */
+void config_load(Config *c, const char *path);    /* a missing file or key reads as its default */
+gboolean config_hidden(const Config *c, Kind kind, const char *id);
+gboolean config_listed(const char *list, const char *name); /* name starts with an entry of "a;b;c" */
+
+#endif

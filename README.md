@@ -1,0 +1,148 @@
+# MyStats
+
+Every device of the computer on the Xfce panel, live: processor, graphics, memory, disks, networks,
+battery and sensors. Each device is its own small item (a number, a chart, bars, two speeds) and a
+click opens a popup with its details. It is what [Stats](https://github.com/exelban/stats) is on
+macOS, made for Xubuntu.
+
+![The panel strip](docs/panel.png)
+
+| Processor | Memory |
+|---|---|
+| ![Processor](docs/cpu.png) | ![Memory](docs/memory.png) |
+
+![Disks](docs/disk.png)
+
+## What it does
+
+- **Finds the devices by itself.** A USB disk that is plugged in appears on the panel one update
+  later with its own usage and speed; pulled out, it goes. A network without a link (Wi-Fi switched
+  off, a cable pulled out) and a graphics card that is powered down leave the panel and come back
+  when they are on again. Nothing is configured per device; a device can be switched off for good.
+  A VPN is no device: it has no item of its own and is listed on the card of the network in use.
+- **One item per device**, drawn from the widgets you pick and order per kind of device: picture,
+  name, name over value, line chart, bars (one per processor thread), pie, two speeds, battery.
+- **A popup for the device you click**, opened under it. It can also show every device of that
+  kind, or every device at once: the cards then flow side by side and into columns when one column
+  would be taller than the screen. No scroll bars.
+
+  | Kind | On the card |
+  |---|---|
+  | Processor | load chart; system, user, waiting, idle; temperature; frequency; load average; uptime; every thread; busiest processes |
+  | Graphics | usage chart, temperature, frequency, memory, driver (Intel i915, AMD amdgpu; others as far as the kernel tells) |
+  | Memory | usage chart; applications, cache, free; swap; compressed memory (zram); largest processes |
+  | Disks | read and write chart and speeds, how busy, temperature, totals since start, SMART health (status, bad sectors, hours powered on, last self-test), every mounted volume with its space |
+  | Networks | download and upload chart and speeds, link speed, Wi-Fi network, signal and band, IPv4, IPv6, MAC, totals; the VPN running over it |
+  | Battery | level, state, time left, power draw, charge, health, cycles, voltage; batteries of mice, keyboards, phones |
+  | Sensors | every temperature and fan the kernel offers, coloured by how hot |
+
+- **Fits the panel.** The strip never takes more than a share of the screen (35% unless you say
+  otherwise). When the devices do not fit, it draws itself tighter step by step: less space, no
+  pictures, shorter names, then one widget per device.
+- **Light.** One small process that the panel starts and restarts, written in C. It reads `/proc`
+  and `/sys` with plain `read()` calls every 2 seconds: no command is started and no file is kept
+  open. What only a popup shows (processes, addresses, frequencies) is read only
+  while a popup is open. A device that sleeps is never woken to be measured.
+- **A settings window** in plain GTK, one page per kind of device. A change is saved and shown on
+  the panel at once.
+
+## Install
+
+From a release (Xubuntu, x86-64): download `mystats-<version>-linux-x86_64.tar.gz` from
+[Releases](https://github.com/mylibsystems/mystats/releases), then
+
+```bash
+tar xzf mystats-*-linux-x86_64.tar.gz && cd mystats-*/
+sudo ./install.sh
+```
+
+From the sources:
+
+```bash
+git clone https://github.com/mylibsystems/mystats && cd mystats
+make setup      # the compiler and the build libraries (apt)
+make install    # builds, installs, puts the plugin on the panel
+```
+
+The installer puts MyStats at the end of the panel; right-click it and choose **Move** to place it.
+If it is not there, right-click the panel, **Panel, Add New Items**, MyStats. To update, install a
+newer version the same way: the panel restarts the plugin by itself. `make uninstall` (or
+`sudo ./install.sh uninstall`) removes it; the settings file stays.
+
+The settings window needs `python3-gi` and `gir1.2-gtk-3.0`, which Xubuntu has.
+
+## Use
+
+- **Click a device**: its popup. Click it again, click elsewhere or press Esc: it closes.
+- **The gear** in the popup, or right-click, **Properties**: the settings window.
+- `mystats --dump` prints every device and its numbers; `mystats --devices` lists the devices;
+  `mystats --render-panel FILE.png` and `mystats --render-popup KIND FILE.png` paint what the panel
+  would show into a picture. `mystats --help` has the rest.
+
+## Settings
+
+`~/.config/mystats/settings.ini`, written by the settings window and read again by the plugin
+whenever it changes. `mystats --defaults` prints every key with its default.
+
+| Section | Keys |
+|---|---|
+| `general` | `interval_s` (2), `history` (points in a chart, 60), `theme` (auto, dark, light), `popup` (device, kind, combined), `order` (the kinds from left to right), `font`, `byte_base` (1024, 1000) |
+| `panel` | `max_width_percent` (35), `spacing_px`, `chart_width_px`, `bar_width_px`, `label_size_percent`, `value_size_percent` |
+| `popup` | `card_width_px` (300), `chart_height_px`, `top_processes` (5) |
+| `cpu`, `gpu`, `memory`, `disk`, `network`, `battery`, `sensors` | `enabled`, `widgets` (in the order drawn: `icon`, `label`, `mini`, `line_chart`, `bar_chart`, `pie_chart`, `speed`, `battery`) |
+| `gpu` | `show_asleep` (false: a powered-down card is not shown) |
+| `disk` | `ignore` (name prefixes never shown), `mounts_every_s`, `temperature_every_s`, `smart` (true), `smart_every_s` |
+| `network` | `show_inactive` (false: no link, not shown), `show_software` (false: a VPN is not an item of its own), `ignore`, `unit` (bytes, bits) |
+| `battery` | `show_percent`, `every_s` |
+| `sensors` | `sensor` (the one on the panel: `cpu`, `hottest`, `average`, or a sensor's name), `every_s`, `rescan_s` |
+| `devices` | `hidden` (devices switched off for good, like `disk:sdb;network:tun0`) |
+| `thresholds` | `load_warn`, `load_critical`, `temp_warn`, `temp_critical`, `battery_low` |
+| `colors` | `accent`, `second`, `ok`, `warn`, `critical` |
+
+## How it is built
+
+| Part | File | What |
+|---|---|---|
+| Model | `src/model.h` | every device and its history; knows nothing of GTK |
+| Collector | `src/collect.c` | fills the model from `/proc` and `/sys` |
+| Disk health | `src/smart.c` | SMART, asked from the system's disk service (UDisks2) over D-Bus |
+| Settings | `src/config.c` | the one list of settings and defaults; reads the ini file |
+| Drawing | `src/draw.c` | the panel strip and the popup cards, cairo and pango only |
+| Plugin | `src/plugin.c` | the Xfce panel plugin: one strip, one timer, one popup window |
+| Command | `src/cli.c` | `mystats`: the same model and drawing as text and PNG files |
+| Settings window | `settings/mystats_settings.py` | GTK 3, a process of its own, gone when closed |
+
+The plugin runs in the panel's wrapper process (`X-XFCE-Internal=FALSE`), so a fault in it cannot
+take the panel down, and the panel restarts it.
+
+Where the numbers come from: `/proc/stat`, `/proc/meminfo`, `/proc/net/dev`, `/proc/self/mountinfo`
+with `statvfs`, `/sys/block/*/stat`, `/sys/class/net/*`, `/sys/class/power_supply/*/uevent`,
+`/sys/class/hwmon/*`, `/sys/class/drm/card*`. SMART comes from UDisks2, which reads the disks on its
+own schedule and answers any user: no password, and no disk is woken by the question. An Intel graphics card does not say how busy it is;
+its usage is the share of time it was not in its sleep state (RC6). Wi-Fi name, band and rate come
+from the wireless extensions, which newer Wi-Fi 7 drivers no longer offer: those rows are then left
+out.
+
+## Develop
+
+```bash
+make build      # build/libmystats.so and build/mystats
+make test       # the suite: a made-up /proc and /sys in a temp folder, never this computer's
+make lint
+make preview    # paint the strip and every popup into ~/.cache/mystats/preview
+make install    # install what was built; the panel restarts the plugin
+```
+
+A new setting is one line in `CONFIG_DEFAULTS` (`src/config.c`), one field read in `config_load`
+and one row in `PAGES` (`settings/mystats_settings.py`); a test fails when the row is missing.
+
+## Release
+
+Conventional Commits; `make release MSG="feat: ..."` commits and pushes to `main`. The GitHub
+workflow builds, lints and tests, bumps the version from the commits (commitizen), tags it, builds
+the bundle (the sources plus the built plugin), unpacks and checks it, and publishes a GitHub
+Release that carries it.
+
+## License
+
+MIT

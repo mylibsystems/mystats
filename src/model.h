@@ -1,0 +1,152 @@
+/* MyStats: what is measured. One Model holds every device of the computer and its history;
+ * collect.c fills it from /proc and /sys, draw.c paints it. Nothing here knows GTK. */
+#ifndef MYSTATS_MODEL_H
+#define MYSTATS_MODEL_H
+#include <glib.h>
+
+#define HIST_MAX 240
+#define MAX_CORES 128
+#define MAX_GPUS 4
+#define MAX_DISKS 16
+#define MAX_MOUNTS 4
+#define MAX_NETS 16
+#define MAX_BATS 2
+#define MAX_PERIPH 8
+#define MAX_SENSORS 64
+#define MAX_TOP 10
+
+typedef enum { K_CPU, K_GPU, K_MEM, K_DISK, K_NET, K_BAT, K_SENS, K_COUNT } Kind;
+extern const char *const KIND_NAMES[K_COUNT]; /* cpu gpu memory disk network battery sensors */
+
+/* A ring of the newest HIST_MAX samples. */
+typedef struct {
+    float v[HIST_MAX];
+    int n, head;
+} Hist;
+
+static inline void hist_push(Hist *h, double v)
+{
+    h->v[h->head] = (float)v;
+    h->head = (h->head + 1) % HIST_MAX;
+    if (h->n < HIST_MAX)
+        h->n++;
+}
+
+/* k = 0 is the newest sample. */
+static inline double hist_at(const Hist *h, int k)
+{
+    return k < h->n ? h->v[(h->head - 1 - k + 2 * HIST_MAX) % HIST_MAX] : 0;
+}
+
+typedef struct {
+    char model[96];
+    int cores;
+    double total, user, sys, iowait; /* percent of all cores */
+    double core[MAX_CORES];          /* percent of each core */
+    double mhz, mhz_max;             /* average now, the highest the CPU reaches; 0 = unknown */
+    double temp;                     /* °C, < 0 = unknown */
+    double load[3], uptime;
+    Hist h_total, h_sys;
+    guint64 p_tot[MAX_CORES + 1], p_idle[MAX_CORES + 1], p_user, p_sys, p_iow;
+} Cpu;
+
+typedef struct {
+    guint64 total, used, app, cache, free, swap_total, swap_used, zram_orig, zram_used;
+    double pct;
+    Hist h_used;
+} Mem;
+
+typedef struct {
+    char id[16], name[96], driver[24], vendor[12];
+    gboolean asleep, seen, primed;
+    double busy, temp, mhz, mhz_max; /* < 0 = unknown */
+    guint64 vram_used, vram_total, p_rc6;
+    Hist h_busy;
+} Gpu;
+
+typedef struct {
+    char path[200], fs[16], src[40];
+    guint64 total, used;
+} Mount;
+
+typedef enum { SMART_UNKNOWN, SMART_NONE, SMART_GOOD, SMART_WORN, SMART_FAILING } Smart;
+
+typedef struct {
+    char id[32], model[64], label[40], tag[10], bus[8];
+    gboolean removable, rotational, seen, primed;
+    guint64 size, p_rd, p_wr, p_ticks, rd_total, wr_total, fs_total, fs_used;
+    double read_bps, write_bps, util, temp, pct; /* temp, pct < 0 = unknown */
+    Mount mounts[MAX_MOUNTS];
+    int n_mounts;
+    Smart smart; /* what the disk says of its own health; WORN = healthy by its own word, with bad sectors */
+    gint64 smart_bad;
+    int smart_attrs;
+    double smart_hours, smart_temp;
+    char smart_test[24];
+    Hist h_read, h_write;
+} Disk;
+
+typedef struct {
+    char id[24], type[10]; /* ethernet wifi vpn usb other */
+    gboolean up, seen, primed;
+    gboolean software; /* a VPN or a tunnel: no hardware, so no item of its own; shown on the card of the network in use */
+    guint64 p_rx, p_tx, rx_total, tx_total;
+    double rx_bps, tx_bps, freq_ghz, bitrate_mbps;
+    int speed, mtu, signal_dbm, quality; /* speed in Mb/s, quality in percent; <= 0 = unknown */
+    char duplex[8], mac[20], ip4[48], ip6[64], ssid[36], state[12];
+    Hist h_rx, h_tx;
+} Net;
+
+typedef struct {
+    char id[24], status[20], model[48];
+    gboolean seen;
+    double pct, watts, volts, health, hours, wh_now, wh_full, wh_design; /* hours < 0 = unknown */
+    int cycles;
+    Hist h_pct;
+} Bat;
+
+typedef struct {
+    char name[56], status[16];
+    double pct;
+} Periph;
+
+typedef struct {
+    char path[160], pm[160], name[56], chip[24], dev[32];
+    char unit; /* 'C' temperature, 'R' fan */
+    gboolean slow;
+    double value; /* < 0 = not read */
+} Sensor;
+
+typedef struct {
+    int pid;
+    char name[32];
+    double cpu;
+    guint64 rss;
+} Proc;
+
+typedef struct {
+    Cpu cpu;
+    Mem mem;
+    Gpu gpu[MAX_GPUS];
+    int n_gpu;
+    Disk disk[MAX_DISKS];
+    int n_disk;
+    Net net[MAX_NETS];
+    int n_net;
+    Bat bat[MAX_BATS];
+    int n_bat;
+    Periph periph[MAX_PERIPH];
+    int n_periph;
+    gboolean has_ac, ac_online;
+    Sensor sens[MAX_SENSORS];
+    int n_sens;
+    double main_temp; /* the sensor the panel shows, < 0 = none */
+    Hist h_temp;
+    Proc top_cpu[MAX_TOP], top_mem[MAX_TOP];
+    int n_top;
+    GHashTable *proc_prev;
+    gint64 t_prev, t_sens, t_scan, t_mounts, t_bat, t_dtemp, t_gpu, t_top, t_smart;
+    guint64 tick;
+} Model;
+
+#endif

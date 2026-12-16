@@ -1,0 +1,1240 @@
+/* MyStats: paints the model. Everything on the panel and in the popup is drawn here with cairo
+ * and pango, so the same code serves the panel plugin and `mystats --render-*` (PNG files, which
+ * is how the look is tested without a desktop). */
+#include "draw.h"
+#include <math.h>
+#include <pango/pangocairo.h>
+#include <string.h>
+
+#define GAP 4.0     /* between the widgets of one device on the panel */
+#define CARD_PAD 14.0
+#define CARD_GAP 8.0
+#define CARD_RADIUS 12.0
+#define ROW 19.0
+#define TEXT 11.5
+#define SMALL 10.0
+
+typedef struct {
+    Rgba bg, fg, dim, faint, border;
+} Pal;
+
+static char family[64] = "Sans";
+
+void draw_set_font(const char *f)
+{
+    g_strlcpy(family, f && *f ? f : "Sans", sizeof family);
+}
+
+cairo_t *draw_scratch(void)
+{
+    static cairo_t *cr;
+    if (!cr) {
+        cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 8, 8);
+        cr = cairo_create(s);
+        cairo_surface_destroy(s);
+    }
+    return cr;
+}
+
+static Rgba alpha(Rgba c, double a)
+{
+    c.a *= a;
+    return c;
+}
+
+static void src(cairo_t *cr, Rgba c)
+{
+    cairo_set_source_rgba(cr, c.r, c.g, c.b, c.a);
+}
+
+/* ------------------------------------------------------------------ text */
+
+static PangoLayout *layout(cairo_t *cr, const char *s, double px, gboolean bold)
+{
+    PangoLayout *l = pango_cairo_create_layout(cr);
+    PangoFontDescription *d = pango_font_description_new();
+    pango_font_description_set_family(d, family);
+    pango_font_description_set_absolute_size(d, px * PANGO_SCALE);
+    pango_font_description_set_weight(d, bold ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_NORMAL);
+    pango_layout_set_font_description(l, d);
+    pango_font_description_free(d);
+    pango_layout_set_text(l, s, -1);
+    return l;
+}
+
+static double text_w(cairo_t *cr, const char *s, double px, gboolean bold)
+{
+    PangoLayout *l = layout(cr, s, px, bold);
+    int w;
+    pango_layout_get_pixel_size(l, &w, NULL);
+    g_object_unref(l);
+    return w;
+}
+
+/* Text with its baseline at y. align: 0 from x, 1 centred on x, 2 ending at x. A max_w above 0
+ * shortens a longer text with an ellipsis. Returns the width drawn. */
+static double text(cairo_t *cr, double x, double y, const char *s, double px, gboolean bold, Rgba c, int align, double max_w)
+{
+    PangoLayout *l = layout(cr, s, px, bold);
+    int w;
+    if (max_w > 0) {
+        pango_layout_set_width(l, (int)(max_w * PANGO_SCALE));
+        pango_layout_set_ellipsize(l, PANGO_ELLIPSIZE_END);
+    }
+    pango_layout_get_pixel_size(l, &w, NULL);
+    src(cr, c);
+    cairo_move_to(cr, x - align * w / 2.0, y - pango_layout_get_baseline(l) / (double)PANGO_SCALE);
+    pango_cairo_show_layout(cr, l);
+    cairo_new_path(cr);
+    g_object_unref(l);
+    return w;
+}
+
+static void fmt_bytes(char *o, gsize n, double v, int base)
+{
+    const char *unit[] = {"B", "KB", "MB", "GB", "TB", "PB"};
+    int i = 0;
+    while (v >= base && i < 5) {
+        v /= base;
+        i++;
+    }
+    g_snprintf(o, n, i == 0 || v >= 100 ? "%.0f %s" : "%.1f %s", v, unit[i]);
+}
+
+/* A transfer rate, never below K so the panel does not flicker between B and KB. */
+static void fmt_rate(char *o, gsize n, double bps, const Config *c, gboolean network)
+{
+    gboolean bits = network && !strcmp(c->net_unit, "bits");
+    const char *unit[] = {bits ? "Kb/s" : "KB/s", bits ? "Mb/s" : "MB/s", bits ? "Gb/s" : "GB/s"};
+    int base = bits ? 1000 : c->byte_base, i = 0;
+    double v = (bits ? bps * 8 : bps) / base;
+    while (v >= 999.5 && i < 2) {
+        v /= base;
+        i++;
+    }
+    g_snprintf(o, n, v < 9.95 && (v >= 0.05 || i) ? "%.1f %s" : "%.0f %s", v, unit[i]);
+}
+
+static void fmt_time(char *o, gsize n, double hours)
+{
+    int minutes = (int)(hours * 60 + 0.5);
+    if (minutes >= 24 * 60)
+        g_snprintf(o, n, "%dd %dh", minutes / 1440, minutes % 1440 / 60);
+    else if (minutes >= 60)
+        g_snprintf(o, n, "%dh %02dm", minutes / 60, minutes % 60);
+    else
+        g_snprintf(o, n, "%d min", minutes);
+}
+
+/* ------------------------------------------------------------------ shapes */
+
+static void rounded(cairo_t *cr, double x, double y, double w, double h, double r)
+{
+    r = MIN(r, MIN(w, h) / 2);
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - r, y + r, r, -G_PI / 2, 0);
+    cairo_arc(cr, x + w - r, y + h - r, r, 0, G_PI / 2);
+    cairo_arc(cr, x + r, y + h - r, r, G_PI / 2, G_PI);
+    cairo_arc(cr, x + r, y + r, r, G_PI, 3 * G_PI / 2);
+    cairo_close_path(cr);
+}
+
+/* Calm below the warning mark, then the warning and the critical colours. */
+static Rgba level(const Config *c, double pct, Rgba calm)
+{
+    return pct >= c->load_crit ? c->crit : pct >= c->load_warn ? c->warn : calm;
+}
+
+static Rgba heat(const Config *c, double temp, Rgba calm)
+{
+    return temp >= c->temp_crit ? c->crit : temp >= c->temp_warn ? c->warn : calm;
+}
+
+/* One or two histories as filled areas, newest at the right. max <= 0 scales to the tallest. */
+static void chart(cairo_t *cr, double x, double y, double w, double h, const Hist *a, Rgba ca, const Hist *b, Rgba cb,
+                  double max, int n, double radius)
+{
+    const Hist *series[2] = {a, b};
+    Rgba colors[2] = {ca, cb};
+    if (max <= 0) {
+        for (int s = 0; s < 2; s++)
+            for (int k = 0; series[s] && k < MIN(n, series[s]->n); k++)
+                max = MAX(max, hist_at(series[s], k));
+        max = MAX(max * 1.15, 1024);
+    }
+    cairo_save(cr);
+    rounded(cr, x, y, w, h, radius);
+    cairo_clip(cr);
+    double step = w / MAX(n - 1, 1);
+    for (int s = 0; s < 2; s++) {
+        const Hist *hist = series[s];
+        int count = hist ? MIN(n, hist->n) : 0;
+        if (count < 2)
+            continue;
+        cairo_new_path(cr);
+        for (int k = 0; k < count; k++)
+            cairo_line_to(cr, x + w - k * step, y + h - CLAMP(hist_at(hist, k) / max, 0, 1) * (h - 2) - 0.5);
+        cairo_path_t *line = cairo_copy_path(cr);
+        cairo_line_to(cr, x + w - (count - 1) * step, y + h);
+        cairo_line_to(cr, x + w, y + h);
+        cairo_close_path(cr);
+        src(cr, alpha(colors[s], 0.30));
+        cairo_fill(cr);
+        cairo_append_path(cr, line);
+        cairo_path_destroy(line);
+        src(cr, colors[s]);
+        cairo_set_line_width(cr, 1.2);
+        cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+        cairo_stroke(cr);
+    }
+    cairo_restore(cr);
+}
+
+/* A small picture of each kind of device, in a box of `s` pixels at x, y. */
+static void glyph(cairo_t *cr, Kind kind, const char *variant, double x, double y, double s, Rgba c)
+{
+    double u = s / 16.0;
+    cairo_save(cr);
+    cairo_translate(cr, x, y);
+    cairo_scale(cr, u, u);
+    cairo_set_line_width(cr, 1.3);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_new_path(cr);
+    src(cr, c);
+    switch (kind) {
+    case K_CPU:
+        rounded(cr, 3.5, 3.5, 9, 9, 1.5);
+        cairo_stroke(cr);
+        cairo_rectangle(cr, 6.3, 6.3, 3.4, 3.4);
+        cairo_fill(cr);
+        for (int i = 0; i < 3; i++) {
+            double p = 5.5 + i * 2.5;
+            cairo_move_to(cr, p, 1.2), cairo_line_to(cr, p, 3.2);
+            cairo_move_to(cr, p, 12.8), cairo_line_to(cr, p, 14.8);
+            cairo_move_to(cr, 1.2, p), cairo_line_to(cr, 3.2, p);
+            cairo_move_to(cr, 12.8, p), cairo_line_to(cr, 14.8, p);
+        }
+        cairo_stroke(cr);
+        break;
+    case K_GPU:
+        cairo_move_to(cr, 1.5, 2.5), cairo_line_to(cr, 1.5, 14);
+        cairo_stroke(cr);
+        rounded(cr, 3.2, 4, 11.3, 7.5, 1.2);
+        cairo_stroke(cr);
+        cairo_arc(cr, 9.6, 7.75, 2.2, 0, 2 * G_PI);
+        cairo_stroke(cr);
+        cairo_move_to(cr, 5, 11.5), cairo_line_to(cr, 5, 13.3);
+        cairo_move_to(cr, 7.2, 11.5), cairo_line_to(cr, 7.2, 13.3);
+        cairo_stroke(cr);
+        break;
+    case K_MEM:
+        rounded(cr, 1.2, 4, 13.6, 6.8, 1);
+        cairo_stroke(cr);
+        for (int i = 0; i < 4; i++) {
+            cairo_rectangle(cr, 3 + i * 2.9, 6.2, 1.4, 2.4);
+            cairo_move_to(cr, 3.2 + i * 3.2, 10.8), cairo_line_to(cr, 3.2 + i * 3.2, 12.8);
+        }
+        cairo_fill_preserve(cr);
+        cairo_stroke(cr);
+        break;
+    case K_DISK:
+        rounded(cr, 2.8, 1.5, 10.4, 13, 1.6);
+        cairo_stroke(cr);
+        cairo_arc(cr, 8, 6.4, 3, 0, 2 * G_PI);
+        cairo_stroke(cr);
+        cairo_arc(cr, 8, 6.4, 0.8, 0, 2 * G_PI);
+        cairo_fill(cr);
+        cairo_move_to(cr, 5.2, 12), cairo_line_to(cr, 7.4, 12);
+        cairo_stroke(cr);
+        break;
+    case K_NET:
+        if (variant && !strcmp(variant, "wifi")) {
+            for (int i = 0; i < 3; i++) {
+                cairo_arc(cr, 8, 13, 3.4 + i * 3.4, -G_PI * 0.75, -G_PI * 0.25);
+                cairo_stroke(cr);
+            }
+            cairo_arc(cr, 8, 13, 1.1, 0, 2 * G_PI);
+            cairo_fill(cr);
+        } else if (variant && !strcmp(variant, "vpn")) {
+            rounded(cr, 3.5, 7.2, 9, 7, 1.4);
+            cairo_stroke(cr);
+            cairo_arc(cr, 8, 7.2, 2.8, G_PI, 2 * G_PI);
+            cairo_stroke(cr);
+            cairo_arc(cr, 8, 10.6, 0.9, 0, 2 * G_PI);
+            cairo_fill(cr);
+        } else {
+            /* a network socket */
+            cairo_move_to(cr, 2.5, 3.5), cairo_line_to(cr, 13.5, 3.5), cairo_line_to(cr, 13.5, 10.5);
+            cairo_line_to(cr, 11, 10.5), cairo_line_to(cr, 11, 13), cairo_line_to(cr, 5, 13);
+            cairo_line_to(cr, 5, 10.5), cairo_line_to(cr, 2.5, 10.5);
+            cairo_close_path(cr);
+            cairo_stroke(cr);
+            for (int i = 0; i < 3; i++)
+                cairo_move_to(cr, 5.5 + i * 2.5, 5.6), cairo_line_to(cr, 5.5 + i * 2.5, 7.6);
+            cairo_stroke(cr);
+        }
+        break;
+    case K_BAT:
+        rounded(cr, 1.2, 4.5, 11.8, 7, 1.6);
+        cairo_stroke(cr);
+        cairo_rectangle(cr, 3, 6.3, 6, 3.4);
+        cairo_fill(cr);
+        cairo_move_to(cr, 14.6, 6.8), cairo_line_to(cr, 14.6, 9.2);
+        cairo_stroke(cr);
+        break;
+    default: /* a thermometer */
+        cairo_arc(cr, 8, 4, 1.9, G_PI, 2 * G_PI);
+        cairo_line_to(cr, 9.9, 9);
+        cairo_arc(cr, 8, 11.3, 3, -G_PI * 0.28, G_PI * 1.28);
+        cairo_close_path(cr);
+        cairo_stroke(cr);
+        cairo_arc(cr, 8, 11.3, 1.4, 0, 2 * G_PI);
+        cairo_fill(cr);
+        cairo_move_to(cr, 8, 6), cairo_line_to(cr, 8, 10.5);
+        cairo_stroke(cr);
+        break;
+    }
+    cairo_restore(cr);
+}
+
+static void gear(cairo_t *cr, double x, double y, double s, Rgba c)
+{
+    double r = s / 2;
+    cairo_save(cr);
+    cairo_translate(cr, x + r, y + r);
+    src(cr, c);
+    cairo_set_line_width(cr, s * 0.17);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    for (int i = 0; i < 8; i++) {
+        double a = i * G_PI / 4;
+        cairo_move_to(cr, cos(a) * r * 0.62, sin(a) * r * 0.62);
+        cairo_line_to(cr, cos(a) * r * 0.95, sin(a) * r * 0.95);
+    }
+    cairo_stroke(cr);
+    cairo_set_line_width(cr, s * 0.15);
+    cairo_arc(cr, 0, 0, r * 0.5, 0, 2 * G_PI);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+}
+
+/* ------------------------------------------------------------------ what a device shows */
+
+typedef struct {
+    char label[12], value[16];
+    const char *templ;     /* the widest value there can be: the widget keeps that width */
+    const char *variant;   /* which picture of its kind */
+    double pct;            /* 0..100, < 0 = nothing to show */
+    double bars[MAX_CORES];
+    int n_bars;
+    const Hist *h1, *h2;
+    double h_max;          /* the top of the chart; 0 = the tallest sample */
+    double up, down;       /* the two rates of the speed widget */
+    gboolean network, dimmed;
+    Rgba color;
+} Feed;
+
+static void upper(char *s)
+{
+    for (; *s; s++)
+        *s = g_ascii_toupper(*s);
+}
+
+static void feed(const Model *m, const Config *c, Kind kind, int i, Feed *f)
+{
+    memset(f, 0, sizeof *f);
+    f->templ = "100%";
+    f->pct = -1;
+    f->h_max = 100;
+    f->color = c->accent;
+    g_strlcpy(f->value, "–", sizeof f->value);
+    switch (kind) {
+    case K_CPU:
+        g_strlcpy(f->label, "CPU", sizeof f->label);
+        f->pct = m->cpu.total;
+        f->h1 = &m->cpu.h_total;
+        f->n_bars = MIN(m->cpu.cores, MAX_CORES);
+        memcpy(f->bars, m->cpu.core, sizeof(double) * (size_t)f->n_bars);
+        break;
+    case K_GPU: {
+        const Gpu *g = &m->gpu[i];
+        g_strlcpy(f->label, m->n_gpu > 1 ? g->vendor : "GPU", sizeof f->label);
+        upper(f->label);
+        f->h1 = &g->h_busy;
+        f->dimmed = g->asleep;
+        if (g->asleep)
+            g_strlcpy(f->value, "off", sizeof f->value);
+        else if (g->busy >= 0)
+            f->pct = g->busy;
+        else if (g->temp > 0)
+            g_snprintf(f->value, sizeof f->value, "%.0f°", g->temp);
+        f->n_bars = 1;
+        f->bars[0] = MAX(g->busy, 0);
+        break;
+    }
+    case K_MEM:
+        g_strlcpy(f->label, "RAM", sizeof f->label);
+        f->pct = m->mem.pct;
+        f->h1 = &m->mem.h_used;
+        f->n_bars = 1;
+        f->bars[0] = m->mem.pct;
+        break;
+    case K_DISK: {
+        const Disk *d = &m->disk[i];
+        g_strlcpy(f->label, d->tag, sizeof f->label);
+        upper(f->label);
+        f->pct = d->pct;
+        f->h1 = &d->h_read;
+        f->h2 = &d->h_write;
+        f->h_max = 0;
+        f->n_bars = 1;
+        f->bars[0] = MAX(d->pct, 0);
+        f->down = d->read_bps;
+        f->up = d->write_bps;
+        break;
+    }
+    case K_NET: {
+        const Net *n = &m->net[i];
+        g_strlcpy(f->label, !strcmp(n->type, "wifi") ? "WIFI" : !strcmp(n->type, "ethernet") ? "ETH" : !strcmp(n->type, "vpn") ? "VPN"
+                            : !strcmp(n->type, "usb") ? "USB" : "NET", sizeof f->label);
+        f->variant = n->type;
+        f->h1 = &n->h_rx;
+        f->h2 = &n->h_tx;
+        f->h_max = 0;
+        f->down = n->rx_bps;
+        f->up = n->tx_bps;
+        f->network = TRUE;
+        f->dimmed = !n->up;
+        fmt_rate(f->value, sizeof f->value, n->rx_bps, c, TRUE);
+        f->templ = "999 MB/s";
+        break;
+    }
+    case K_BAT:
+        g_strlcpy(f->label, "BAT", sizeof f->label);
+        f->pct = m->bat[i].pct;
+        f->h1 = &m->bat[i].h_pct;
+        f->n_bars = 1;
+        f->bars[0] = m->bat[i].pct;
+        break;
+    default:
+        g_strlcpy(f->label, "TEMP", sizeof f->label);
+        f->templ = "100°";
+        f->h1 = &m->h_temp;
+        f->h_max = c->temp_crit;
+        if (m->main_temp > 0) {
+            g_snprintf(f->value, sizeof f->value, "%.0f°", m->main_temp);
+            f->n_bars = 1;
+            f->bars[0] = CLAMP(100 * m->main_temp / c->temp_crit, 0, 100);
+            f->color = heat(c, m->main_temp, c->accent);
+        }
+        return;
+    }
+    if (f->pct >= 0) {
+        g_snprintf(f->value, sizeof f->value, "%.0f%%", f->pct);
+        if (kind != K_BAT)
+            f->color = level(c, f->pct, c->accent);
+    }
+}
+
+/* ------------------------------------------------------------------ the panel */
+
+/* How tightly the strip is drawn. Level 0 is what the settings say; each next level gives up
+ * something to fit the width the panel has. */
+#define FIT_LEVELS 5
+static struct {
+    double spacing;
+    int chart_w, label_len;
+    gboolean icons, percent, single;
+} fit;
+
+static void fit_level(const Config *c, int level)
+{
+    fit.spacing = level >= 3 ? MIN(c->spacing, 4) : level >= 1 ? MIN(c->spacing, 6) : c->spacing;
+    fit.chart_w = level >= 1 ? MIN(c->chart_w, 22) : c->chart_w;
+    fit.icons = fit.percent = level < 2;
+    fit.label_len = level >= 3 ? 3 : 6;
+    fit.single = level >= 4;
+}
+
+/* The name of the device on the panel, as long as the fit allows. */
+static const char *short_label(const Feed *f)
+{
+    static char out[12];
+    g_strlcpy(out, f->label, MIN(sizeof out, (gsize)fit.label_len + 1));
+    return out;
+}
+
+static double w_mini(cairo_t *cr, const Config *c, const Feed *f, double x, int h, Rgba fg)
+{
+    double small = MAX(6, h * c->label_pct / 100.0), big = MAX(7, h * c->value_pct / 100.0);
+    const char *label = short_label(f);
+    double w = ceil(MAX(text_w(cr, f->templ, big, TRUE), text_w(cr, label, small, TRUE)));
+    text(cr, x + w / 2, h * 0.37, label, small, TRUE, alpha(fg, 0.62), 1, 0);
+    text(cr, x + w / 2, h * 0.88, f->value, big, TRUE, alpha(fg, f->dimmed ? 0.5 : 1), 1, 0);
+    return w;
+}
+
+static double w_label(cairo_t *cr, const Config *c, const Feed *f, double x, int h, Rgba fg)
+{
+    double px = MAX(6, h * c->label_pct / 100.0 + 1);
+    return ceil(text(cr, x, h / 2.0 + px * 0.36, short_label(f), px, TRUE, alpha(fg, 0.75), 0, 0));
+}
+
+static double w_line(cairo_t *cr, const Config *c, const Feed *f, double x, int h, Rgba fg)
+{
+    double y = 2.5, hh = h - 5.0, w = fit.chart_w;
+    rounded(cr, x + 0.5, y, w - 1, hh, 2.5);
+    src(cr, alpha(fg, 0.10));
+    cairo_fill_preserve(cr);
+    src(cr, alpha(fg, 0.38));
+    cairo_set_line_width(cr, 1);
+    cairo_stroke(cr);
+    chart(cr, x + 1.5, y + 1, w - 3, hh - 2, f->h1, f->h2 ? c->accent : f->color, f->h2, c->second, f->h_max,
+          MIN(c->history, (int)w - 3), 1.5);
+    return w;
+}
+
+static double w_bars(cairo_t *cr, const Config *c, const Feed *f, double x, int h, Rgba fg)
+{
+    int n = MAX(f->n_bars, 1);
+    double bw = n == 1 ? c->bar_w * 2 : c->bar_w, y = 2.5, hh = h - 5.0;
+    for (int i = 0; i < n; i++) {
+        double bx = x + i * (bw + 1), v = CLAMP(f->bars[i] / 100, 0, 1);
+        rounded(cr, bx, y, bw, hh, 1.5);
+        src(cr, alpha(fg, 0.16));
+        cairo_fill(cr);
+        if (v > 0) {
+            double fill = MAX(v * hh, 1.5);
+            rounded(cr, bx, y + hh - fill, bw, fill, 1.5);
+            src(cr, n == 1 ? f->color : level(c, f->bars[i], c->accent));
+            cairo_fill(cr);
+        }
+    }
+    return n * (bw + 1) - 1;
+}
+
+static double w_pie(cairo_t *cr, const Config *c, const Feed *f, double x, int h, Rgba fg)
+{
+    double r = h / 2.0 - 3, cx = x + r + 0.5, cy = h / 2.0;
+    cairo_arc(cr, cx, cy, r, 0, 2 * G_PI);
+    src(cr, alpha(fg, 0.16));
+    cairo_fill(cr);
+    if (f->pct > 0) {
+        cairo_move_to(cr, cx, cy);
+        cairo_arc(cr, cx, cy, r, -G_PI / 2, -G_PI / 2 + 2 * G_PI * CLAMP(f->pct / 100, 0, 1));
+        cairo_close_path(cr);
+        src(cr, f->color);
+        cairo_fill(cr);
+    }
+    return 2 * r + 1;
+}
+
+static double w_speed(cairo_t *cr, const Config *c, const Feed *f, double x, int h, Rgba fg)
+{
+    double px = MAX(6.5, h * 0.37), arrow = px * 0.62;
+    double w = ceil(text_w(cr, "999 MB/s", px, TRUE)) + arrow + 3;
+    double values[2] = {f->up, f->down};
+    Rgba colors[2] = {c->second, c->accent};
+    for (int row = 0; row < 2; row++) {
+        double base = row == 0 ? h * 0.43 : h * 0.90, cy = base - px * 0.36;
+        gboolean busy = values[row] >= 1;
+        char value[24];
+        fmt_rate(value, sizeof value, values[row], c, f->network);
+        /* the arrow: up for sent or written, down for received or read */
+        double tip = row == 0 ? -1 : 1;
+        cairo_move_to(cr, x + arrow / 2, cy + tip * arrow * 0.5);
+        cairo_line_to(cr, x, cy - tip * arrow * 0.4);
+        cairo_line_to(cr, x + arrow, cy - tip * arrow * 0.4);
+        cairo_close_path(cr);
+        src(cr, busy ? colors[row] : alpha(fg, 0.35));
+        cairo_fill(cr);
+        text(cr, x + w, base, value, px, TRUE, alpha(fg, busy ? 1 : 0.55), 2, 0);
+    }
+    return w;
+}
+
+static double w_battery(cairo_t *cr, const Config *c, const Model *m, int i, double x, int h, Rgba fg)
+{
+    /* upright, so it takes a third of the room a lying one does; the percentage stands beside it */
+    const Bat *b = &m->bat[i];
+    gboolean charging = !strcmp(b->status, "Charging"), low = b->pct <= c->bat_low && !charging;
+    double bw = round(h * 0.42), nub = 2, bh = h - 5.0 - nub, y = 2.5 + nub, px = MAX(7, h * c->value_pct / 100.0);
+    rounded(cr, x + bw * 0.3, 2.5, bw * 0.4, nub + 1, 1);
+    src(cr, alpha(fg, 0.75));
+    cairo_fill(cr);
+    rounded(cr, x + 0.5, y, bw - 1, bh, 2.5);
+    cairo_set_line_width(cr, 1);
+    cairo_stroke(cr);
+    double inner = (bh - 4) * CLAMP(b->pct / 100, 0, 1);
+    if (inner > 0.5) {
+        inner = MAX(inner, 2);
+        rounded(cr, x + 2.5, y + bh - 2 - inner, bw - 5, inner, 1.2);
+        src(cr, low ? c->crit : charging || (m->ac_online && b->pct >= 99) ? c->ok : fg);
+        cairo_fill(cr);
+    }
+    if (charging || (m->has_ac && m->ac_online)) { /* a bolt: on mains power */
+        double cx = x + bw / 2, cy = y + bh / 2, s = bw * 0.62;
+        cairo_move_to(cr, cx + s * 0.25, cy - s);
+        cairo_line_to(cr, cx - s * 0.6, cy + s * 0.12);
+        cairo_line_to(cr, cx - s * 0.05, cy + s * 0.12);
+        cairo_line_to(cr, cx - s * 0.25, cy + s);
+        cairo_line_to(cr, cx + s * 0.6, cy - s * 0.12);
+        cairo_line_to(cr, cx + s * 0.05, cy - s * 0.12);
+        cairo_close_path(cr);
+        cairo_set_source_rgba(cr, 0, 0, 0, 0.6);
+        cairo_set_line_width(cr, 1.6);
+        cairo_stroke_preserve(cr);
+        cairo_set_source_rgb(cr, 1, 1, 1);
+        cairo_fill(cr);
+    }
+    double w = bw;
+    if (c->bat_percent && fit.percent) {
+        char value[8];
+        g_snprintf(value, sizeof value, "%.0f%%", b->pct);
+        w += 3 + ceil(text(cr, x + w + 3, h / 2.0 + px * 0.36, value, px, TRUE, low ? c->crit : fg, 0, 0));
+    }
+    return w;
+}
+
+static double item_draw(cairo_t *cr, const Model *m, const Config *c, Kind kind, int i, double x, int h, Rgba fg)
+{
+    Feed f;
+    double x0 = x;
+    feed(m, c, kind, i, &f);
+    char **widgets = g_strsplit_set(c->widgets[kind], ";, ", -1);
+    const char *only = NULL;
+    if (fit.single) { /* the one widget that says most in the least room */
+        const char *best[] = {"mini", "speed", "battery", "bar_chart", "pie_chart", "line_chart", "label", "icon"};
+        for (guint b = 0; b < G_N_ELEMENTS(best) && !only; b++)
+            if (g_strv_contains((const char *const *)widgets, best[b]))
+                only = best[b];
+    }
+    for (char **w = widgets; *w; w++) {
+        double used = 0;
+        if ((only && strcmp(*w, only)) || (!fit.icons && !only && !strcmp(*w, "icon") && g_strv_length(widgets) > 1))
+            continue;
+        if (!strcmp(*w, "mini"))
+            used = w_mini(cr, c, &f, x, h, fg);
+        else if (!strcmp(*w, "label"))
+            used = w_label(cr, c, &f, x, h, fg);
+        else if (!strcmp(*w, "line_chart"))
+            used = w_line(cr, c, &f, x, h, fg);
+        else if (!strcmp(*w, "bar_chart"))
+            used = w_bars(cr, c, &f, x, h, fg);
+        else if (!strcmp(*w, "pie_chart"))
+            used = w_pie(cr, c, &f, x, h, fg);
+        else if (!strcmp(*w, "speed") && (kind == K_NET || kind == K_DISK))
+            used = w_speed(cr, c, &f, x, h, fg);
+        else if (!strcmp(*w, "battery") && kind == K_BAT)
+            used = w_battery(cr, c, m, i, x, h, fg);
+        else if (!strcmp(*w, "icon")) {
+            double s = MIN(h - 8.0, 16);
+            glyph(cr, kind, f.variant, x, (h - s) / 2, s, alpha(fg, f.dimmed ? 0.5 : 0.9));
+            used = s;
+        }
+        if (used > 0)
+            x += used + GAP;
+    }
+    g_strfreev(widgets);
+    return x > x0 ? x - x0 - GAP : 0;
+}
+
+static double panel_pass(cairo_t *cr, const Model *m, const Config *c, int h, Rgba fg, Item *items, int *n_items, int active_kind,
+                         const char *active_id)
+{
+    double x = 0, pad = fit.spacing / 2.0;
+    int n = 0;
+    for (int o = 0; o < c->n_order; o++) {
+        Kind kind = c->order[o];
+        for (int i = 0, count = model_count(m, kind); i < count; i++) {
+            if (!model_visible(m, c, kind, i))
+                continue;
+            const char *id = model_id(m, kind, i);
+            double w = item_draw(draw_scratch(), m, c, kind, i, 0, h, fg);
+            if (w <= 0)
+                continue;
+            if (active_id && (int)kind == active_kind && !strcmp(id, active_id)) {
+                rounded(cr, x + 1, 1, w + 2 * pad - 2, h - 2, 4);
+                src(cr, alpha(fg, 0.14));
+                cairo_fill(cr);
+            }
+            item_draw(cr, m, c, kind, i, x + pad, h, fg);
+            if (items && n < MAX_ITEMS) {
+                items[n].kind = kind;
+                g_strlcpy(items[n].id, id, sizeof items[n].id);
+                items[n].x = x;
+                items[n].w = w + 2 * pad;
+                n++;
+            }
+            x += w + 2 * pad;
+        }
+    }
+    if (n_items)
+        *n_items = n;
+    return ceil(x);
+}
+
+/* ------------------------------------------------------------------ the popup's cards */
+
+typedef struct {
+    cairo_t *cr;
+    const Config *c;
+    Pal p;
+    double x, y, w;
+    gboolean with_gear;
+    Rect *gear;
+} Card;
+
+/* The picture, the name and a line under it; at the right a ring with a percentage, or a word. */
+static void c_header(Card *k, Kind kind, const char *variant, const char *title, const char *sub, double pct, Rgba ring,
+                     const char *word)
+{
+    double right = k->x + k->w;
+    if (k->with_gear) {
+        gear(k->cr, right - 13, k->y - 3, 13, k->p.dim);
+        if (k->gear)
+            *k->gear = (Rect){right - 19, k->y - 9, 25, 25};
+        right -= 20;
+    }
+    double room = k->w - 26 - (k->x + k->w - right);
+    if (pct >= 0) {
+        double cx = right - 18, cy = k->y + 17, r = 15;
+        char value[8];
+        cairo_set_line_width(k->cr, 4);
+        cairo_set_line_cap(k->cr, CAIRO_LINE_CAP_ROUND);
+        cairo_arc(k->cr, cx, cy, r, 0, 2 * G_PI);
+        src(k->cr, k->p.faint);
+        cairo_stroke(k->cr);
+        if (pct >= 0.5) {
+            cairo_arc(k->cr, cx, cy, r, -G_PI / 2, -G_PI / 2 + 2 * G_PI * CLAMP(pct / 100, 0, 1));
+            src(k->cr, ring);
+            cairo_stroke(k->cr);
+        }
+        g_snprintf(value, sizeof value, "%.0f", pct);
+        text(k->cr, cx, cy + 4, value, 11, TRUE, k->p.fg, 1, 0);
+        room -= 42;
+    } else if (word && *word) {
+        room -= text(k->cr, right, k->y + 21, word, 17, TRUE, k->p.fg, 2, 0) + 8;
+    }
+    glyph(k->cr, kind, variant, k->x, k->y + 7, 19, ring);
+    text(k->cr, k->x + 27, k->y + 14, title, 13.5, TRUE, k->p.fg, 0, room);
+    text(k->cr, k->x + 27, k->y + 29, sub, SMALL, FALSE, k->p.dim, 0, room);
+    k->y += 44;
+}
+
+static void c_section(Card *k, const char *title)
+{
+    k->y += 5;
+    double w = text(k->cr, k->x, k->y + 10, title, 9, TRUE, k->p.dim, 0, 0);
+    cairo_rectangle(k->cr, k->x + w + 7, k->y + 6.5, k->w - w - 7, 1);
+    src(k->cr, k->p.faint);
+    cairo_fill(k->cr);
+    k->y += 17;
+}
+
+static void c_row(Card *k, const char *label, const char *value, const Rgba *dot, const Rgba *value_color)
+{
+    double x = k->x;
+    if (dot) {
+        cairo_arc(k->cr, x + 4, k->y + 9, 3.5, 0, 2 * G_PI);
+        src(k->cr, *dot);
+        cairo_fill(k->cr);
+        x += 14;
+    }
+    double used = text(k->cr, x, k->y + 13, label, TEXT, FALSE, k->p.dim, 0, k->w * 0.55);
+    text(k->cr, k->x + k->w, k->y + 13, value, TEXT, FALSE, value_color ? *value_color : k->p.fg, 2,
+         k->w - (x - k->x) - used - 10);
+    k->y += ROW;
+}
+
+static void c_chart(Card *k, const Hist *a, Rgba ca, const Hist *b, Rgba cb, double max)
+{
+    double h = k->c->chart_h;
+    rounded(k->cr, k->x, k->y, k->w, h, 6);
+    src(k->cr, k->p.faint);
+    cairo_fill(k->cr);
+    for (int i = 1; i < 4; i++) {
+        cairo_rectangle(k->cr, k->x, k->y + round(h * i / 4), k->w, 1);
+        src(k->cr, alpha(k->p.faint, 0.6));
+        cairo_fill(k->cr);
+    }
+    chart(k->cr, k->x, k->y, k->w, h, a, ca, b, cb, max, k->c->history, 6);
+    k->y += h + 9;
+}
+
+static void c_bar(Card *k, const char *label, const char *value, double frac, Rgba color)
+{
+    double used = text(k->cr, k->x + k->w, k->y + 12, value, SMALL, FALSE, k->p.dim, 2, 0);
+    text(k->cr, k->x, k->y + 12, label, TEXT, FALSE, k->p.fg, 0, k->w - used - 10);
+    rounded(k->cr, k->x, k->y + 18, k->w, 5, 2.5);
+    src(k->cr, k->p.faint);
+    cairo_fill(k->cr);
+    if (frac > 0) {
+        rounded(k->cr, k->x, k->y + 18, MAX(k->w * CLAMP(frac, 0, 1), 5), 5, 2.5);
+        src(k->cr, color);
+        cairo_fill(k->cr);
+    }
+    k->y += 31;
+}
+
+/* One bar made of parts (applications, cache, free). */
+static void c_parts(Card *k, const double *frac, const Rgba *colors, int n)
+{
+    double x = k->x;
+    cairo_save(k->cr);
+    rounded(k->cr, k->x, k->y, k->w, 7, 3.5);
+    cairo_clip(k->cr);
+    cairo_rectangle(k->cr, k->x, k->y, k->w, 7);
+    src(k->cr, k->p.faint);
+    cairo_fill(k->cr);
+    for (int i = 0; i < n; i++) {
+        double w = k->w * CLAMP(frac[i], 0, 1);
+        cairo_rectangle(k->cr, x, k->y, w, 7);
+        src(k->cr, colors[i]);
+        cairo_fill(k->cr);
+        x += w;
+    }
+    cairo_restore(k->cr);
+    k->y += 15;
+}
+
+static void c_cores(Card *k, const double *v, int n)
+{
+    if (n < 1)
+        return;
+    int per_row = MIN(n, 16), rows = (n + per_row - 1) / per_row;
+    double gap = 3, bw = (k->w - (per_row - 1) * gap) / per_row, h = 30;
+    for (int i = 0; i < n; i++) {
+        double x = k->x + (i % per_row) * (bw + gap), y = k->y + (i / per_row) * (h + 5), fill = CLAMP(v[i] / 100, 0, 1) * h;
+        rounded(k->cr, x, y, bw, h, 3);
+        src(k->cr, k->p.faint);
+        cairo_fill(k->cr);
+        if (fill > 0.5) {
+            rounded(k->cr, x, y + h - MAX(fill, 3), bw, MAX(fill, 3), 3);
+            src(k->cr, level(k->c, v[i], k->c->accent));
+            cairo_fill(k->cr);
+        }
+    }
+    k->y += rows * (h + 5) + 4;
+}
+
+static void c_temp_row(Card *k, const char *label, double temp)
+{
+    char value[16];
+    if (temp <= 0)
+        return;
+    Rgba color = heat(k->c, temp, k->p.fg);
+    g_snprintf(value, sizeof value, "%.0f °C", temp);
+    c_row(k, label, value, NULL, &color);
+}
+
+static void card_cpu(Card *k, const Model *m)
+{
+    const Cpu *u = &m->cpu;
+    const Config *c = k->c;
+    char v[64];
+    g_snprintf(v, sizeof v, "%s · %d threads", u->model, u->cores);
+    c_header(k, K_CPU, NULL, "CPU", v, u->total, level(c, u->total, c->accent), NULL);
+    c_chart(k, &u->h_total, c->accent, &u->h_sys, c->second, 100);
+    g_snprintf(v, sizeof v, "%.1f %%", u->sys);
+    c_row(k, "System", v, &c->second, NULL);
+    g_snprintf(v, sizeof v, "%.1f %%", u->user);
+    c_row(k, "User", v, &c->accent, NULL);
+    g_snprintf(v, sizeof v, "%.1f %%", u->iowait);
+    c_row(k, "Waiting for disk", v, &c->warn, NULL);
+    g_snprintf(v, sizeof v, "%.1f %%", MAX(100 - u->total - u->iowait, 0));
+    c_row(k, "Idle", v, &k->p.faint, NULL);
+    c_section(k, "DETAILS");
+    c_temp_row(k, "Temperature", u->temp);
+    if (u->mhz > 0) {
+        if (u->mhz_max > 0)
+            g_snprintf(v, sizeof v, "%.2f / %.2f GHz", u->mhz / 1000, u->mhz_max / 1000);
+        else
+            g_snprintf(v, sizeof v, "%.2f GHz", u->mhz / 1000);
+        c_row(k, "Frequency", v, NULL, NULL);
+    }
+    g_snprintf(v, sizeof v, "%.2f  %.2f  %.2f", u->load[0], u->load[1], u->load[2]);
+    c_row(k, "Load average", v, NULL, NULL);
+    if (u->uptime > 0) {
+        fmt_time(v, sizeof v, u->uptime / 3600);
+        c_row(k, "Uptime", v, NULL, NULL);
+    }
+    c_section(k, "THREADS");
+    c_cores(k, u->core, u->cores);
+    if (m->n_top) {
+        c_section(k, "TOP PROCESSES");
+        for (int i = 0; i < m->n_top; i++) {
+            if (!m->top_cpu[i].pid)
+                continue;
+            g_snprintf(v, sizeof v, "%.1f %%", m->top_cpu[i].cpu);
+            c_row(k, m->top_cpu[i].name, v, NULL, NULL);
+        }
+    }
+}
+
+static void card_mem(Card *k, const Model *m)
+{
+    const Mem *e = &m->mem;
+    const Config *c = k->c;
+    char v[64], a[24], b[24];
+    Rgba cache = c->warn;
+    fmt_bytes(a, sizeof a, (double)e->total, c->byte_base);
+    g_snprintf(v, sizeof v, "%s installed", a);
+    c_header(k, K_MEM, NULL, "Memory", v, e->pct, level(c, e->pct, c->accent), NULL);
+    c_chart(k, &e->h_used, c->accent, NULL, c->accent, 100);
+    double total = MAX((double)e->total, 1);
+    double parts[2] = {(double)e->app / total, (double)e->cache / total};
+    Rgba colors[2] = {c->accent, cache};
+    c_parts(k, parts, colors, 2);
+    fmt_bytes(v, sizeof v, (double)e->app, c->byte_base);
+    c_row(k, "Applications", v, &c->accent, NULL);
+    fmt_bytes(v, sizeof v, (double)e->cache, c->byte_base);
+    c_row(k, "Cache", v, &cache, NULL);
+    fmt_bytes(v, sizeof v, (double)e->free, c->byte_base);
+    c_row(k, "Free", v, &k->p.faint, NULL);
+    c_section(k, "DETAILS");
+    fmt_bytes(a, sizeof a, (double)e->used, c->byte_base);
+    fmt_bytes(b, sizeof b, (double)e->total, c->byte_base);
+    g_snprintf(v, sizeof v, "%s / %s", a, b);
+    c_row(k, "In use", v, NULL, NULL);
+    if (e->swap_total) {
+        fmt_bytes(a, sizeof a, (double)e->swap_used, c->byte_base);
+        fmt_bytes(b, sizeof b, (double)e->swap_total, c->byte_base);
+        g_snprintf(v, sizeof v, "%s / %s", a, b);
+        c_row(k, "Swap", v, NULL, NULL);
+    }
+    if (e->zram_orig) {
+        fmt_bytes(a, sizeof a, (double)e->zram_orig, c->byte_base);
+        fmt_bytes(b, sizeof b, (double)e->zram_used, c->byte_base);
+        g_snprintf(v, sizeof v, "%s in %s", a, b);
+        c_row(k, "Compressed", v, NULL, NULL);
+    }
+    if (m->n_top) {
+        c_section(k, "TOP PROCESSES");
+        for (int i = 0; i < m->n_top; i++) {
+            if (!m->top_mem[i].pid)
+                continue;
+            fmt_bytes(v, sizeof v, (double)m->top_mem[i].rss, c->byte_base);
+            c_row(k, m->top_mem[i].name, v, NULL, NULL);
+        }
+    }
+}
+
+static void card_gpu(Card *k, const Model *m, int i)
+{
+    const Gpu *g = &m->gpu[i];
+    const Config *c = k->c;
+    char v[64], title[32];
+    g_snprintf(title, sizeof title, "%s graphics", g->vendor);
+    c_header(k, K_GPU, NULL, title, g->name, g->asleep ? -1 : g->busy, level(c, MAX(g->busy, 0), c->accent),
+             g->asleep ? "off" : "");
+    if (!g->asleep && g->busy >= 0)
+        c_chart(k, &g->h_busy, c->accent, NULL, c->accent, 100);
+    c_row(k, "State", g->asleep ? "Asleep, powered down" : "Active", NULL, NULL);
+    if (!g->asleep && g->busy >= 0) {
+        g_snprintf(v, sizeof v, "%.0f %%", g->busy);
+        c_row(k, "Usage", v, NULL, NULL);
+    }
+    c_temp_row(k, "Temperature", g->temp);
+    if (!g->asleep && g->mhz >= 0) {
+        if (g->mhz_max > 0)
+            g_snprintf(v, sizeof v, "%.0f / %.0f MHz", g->mhz, g->mhz_max);
+        else
+            g_snprintf(v, sizeof v, "%.0f MHz", g->mhz);
+        c_row(k, "Frequency", v, NULL, NULL);
+    }
+    if (g->vram_total) {
+        char a[24], b[24];
+        fmt_bytes(a, sizeof a, (double)g->vram_used, c->byte_base);
+        fmt_bytes(b, sizeof b, (double)g->vram_total, c->byte_base);
+        g_snprintf(v, sizeof v, "%s / %s", a, b);
+        c_row(k, "Memory", v, NULL, NULL);
+    }
+    if (g->driver[0])
+        c_row(k, "Driver", g->driver, NULL, NULL);
+}
+
+static void card_disk(Card *k, const Model *m, int i)
+{
+    const Disk *d = &m->disk[i];
+    const Config *c = k->c;
+    char v[96], a[24], b[24];
+    fmt_bytes(a, sizeof a, (double)d->size, c->byte_base);
+    g_snprintf(v, sizeof v, "%s%s%s · %s", d->model[0] ? d->model : d->id, d->bus[0] ? " · " : "", d->bus, a);
+    const char *title = d->label[0] ? d->label : !strcmp(d->bus, "USB") ? "USB disk" : d->rotational ? "Hard disk" : "Solid-state disk";
+    c_header(k, K_DISK, NULL, title, v, d->pct, level(c, MAX(d->pct, 0), c->accent), d->pct < 0 ? "not mounted" : "");
+    c_chart(k, &d->h_read, c->accent, &d->h_write, c->second, 0);
+    fmt_rate(v, sizeof v, d->read_bps, c, FALSE);
+    c_row(k, "Reading", v, &c->accent, NULL);
+    fmt_rate(v, sizeof v, d->write_bps, c, FALSE);
+    c_row(k, "Writing", v, &c->second, NULL);
+    c_section(k, "DETAILS");
+    g_snprintf(v, sizeof v, "%.0f %%", d->util);
+    c_row(k, "Busy", v, NULL, NULL);
+    c_temp_row(k, "Temperature", d->temp);
+    fmt_bytes(a, sizeof a, (double)d->rd_total, c->byte_base);
+    fmt_bytes(b, sizeof b, (double)d->wr_total, c->byte_base);
+    g_snprintf(v, sizeof v, "%s / %s", a, b);
+    c_row(k, "Read / written since start", v, NULL, NULL);
+    if (d->smart != SMART_UNKNOWN) {
+        c_section(k, "HEALTH (SMART)");
+        const Rgba *color = d->smart == SMART_GOOD ? &c->ok : d->smart == SMART_WORN ? &c->warn : d->smart == SMART_FAILING ? &c->crit : NULL;
+        c_row(k, "Status", d->smart == SMART_GOOD ? "Good" : d->smart == SMART_WORN ? "Passed, with bad sectors"
+                           : d->smart == SMART_FAILING ? "FAILING" : "Not reported by this disk", NULL, color);
+        if (d->smart > SMART_NONE) {
+            g_snprintf(v, sizeof v, "%" G_GINT64_FORMAT, d->smart_bad);
+            c_row(k, "Bad sectors", v, NULL, d->smart_bad ? &c->warn : NULL);
+            if (d->smart_attrs) {
+                g_snprintf(v, sizeof v, "%d", d->smart_attrs);
+                c_row(k, "Failing attributes", v, NULL, &c->crit);
+            }
+            if (d->smart_hours > 0) {
+                g_snprintf(v, sizeof v, "%.1f years (%.0f h)", d->smart_hours / 8766, d->smart_hours);
+                c_row(k, "Powered on", v, NULL, NULL);
+            }
+            if (d->smart_test[0])
+                c_row(k, "Last self-test", d->smart_test, NULL, strcmp(d->smart_test, "success") ? &c->warn : NULL);
+        }
+    }
+    g_snprintf(v, sizeof v, "/dev/%s", d->id);
+    c_row(k, "Device", v, NULL, NULL);
+    if (d->n_mounts) {
+        c_section(k, "VOLUMES");
+        for (int j = 0; j < d->n_mounts; j++) {
+            const Mount *mt = &d->mounts[j];
+            fmt_bytes(a, sizeof a, (double)mt->used, c->byte_base);
+            fmt_bytes(b, sizeof b, (double)mt->total, c->byte_base);
+            g_snprintf(v, sizeof v, "%s of %s", a, b);
+            double pct = mt->total ? 100.0 * (double)mt->used / (double)mt->total : 0;
+            c_bar(k, mt->path, v, pct / 100, level(c, pct, c->accent));
+        }
+    }
+}
+
+static void card_net(Card *k, const Model *m, int i)
+{
+    const Net *n = &m->net[i];
+    const Config *c = k->c;
+    char v[96], a[24], b[24], word[24] = "";
+    const char *title = !strcmp(n->type, "wifi") ? "Wi-Fi" : !strcmp(n->type, "ethernet") ? "Ethernet" : !strcmp(n->type, "vpn") ? "VPN"
+                        : !strcmp(n->type, "usb") ? "USB network" : "Network";
+    gboolean wired = !strcmp(n->type, "ethernet") || !strcmp(n->type, "usb");
+    if (n->up && wired && n->speed >= 1000)
+        g_snprintf(word, sizeof word, n->speed % 1000 ? "%.1f Gb/s" : "%.0f Gb/s", n->speed / 1000.0);
+    else if (n->up && wired && n->speed > 0)
+        g_snprintf(word, sizeof word, "%d Mb/s", n->speed);
+    else if (n->up && n->quality > 0)
+        g_snprintf(word, sizeof word, "%d%%", n->quality);
+    else if (!n->up)
+        g_strlcpy(word, "off", sizeof word);
+    c_header(k, K_NET, n->type, title, n->ssid[0] ? n->ssid : n->id, -1, c->accent, word);
+    c_chart(k, &n->h_rx, c->accent, &n->h_tx, c->second, 0);
+    fmt_rate(v, sizeof v, n->rx_bps, c, TRUE);
+    c_row(k, "Download", v, &c->accent, NULL);
+    fmt_rate(v, sizeof v, n->tx_bps, c, TRUE);
+    c_row(k, "Upload", v, &c->second, NULL);
+    c_section(k, "DETAILS");
+    c_row(k, "Status", n->up ? "Connected" : "No link", NULL, n->up ? &c->ok : NULL);
+    if (n->up && wired && n->speed > 0) {
+        g_snprintf(v, sizeof v, "%d Mb/s%s%s", n->speed, n->duplex[0] ? ", " : "", n->duplex[0] ? n->duplex : "");
+        c_row(k, "Link", v, NULL, NULL);
+    }
+    if (n->ssid[0])
+        c_row(k, "Network", n->ssid, NULL, NULL);
+    if (n->quality > 0) {
+        g_snprintf(v, sizeof v, "%d %%  (%d dBm)", n->quality, n->signal_dbm);
+        c_row(k, "Signal", v, NULL, NULL);
+    }
+    if (n->freq_ghz > 0) {
+        if (n->bitrate_mbps > 0)
+            g_snprintf(v, sizeof v, "%.1f GHz, %.0f Mb/s", n->freq_ghz, n->bitrate_mbps);
+        else
+            g_snprintf(v, sizeof v, "%.1f GHz", n->freq_ghz);
+        c_row(k, "Band", v, NULL, NULL);
+    }
+    if (n->ip4[0])
+        c_row(k, "IPv4", n->ip4, NULL, NULL);
+    if (n->ip6[0])
+        c_row(k, "IPv6", n->ip6, NULL, NULL);
+    if (n->mac[0] && strcmp(n->mac, "00:00:00:00:00:00"))
+        c_row(k, "MAC", n->mac, NULL, NULL);
+    c_row(k, "Interface", n->id, NULL, NULL);
+    fmt_bytes(a, sizeof a, (double)n->rx_total, c->byte_base);
+    fmt_bytes(b, sizeof b, (double)n->tx_total, c->byte_base);
+    g_snprintf(v, sizeof v, "%s / %s", a, b);
+    c_row(k, "Down / up since start", v, NULL, NULL);
+    /* a VPN is no device: what runs over this network is listed under it */
+    for (int j = 0; j < m->n_net && !n->software && !c->net_show_software; j++) {
+        const Net *s = &m->net[j];
+        if (!s->software || !s->up)
+            continue;
+        g_snprintf(v, sizeof v, "%s  %s", !strcmp(s->type, "vpn") ? "VPN" : "SOFTWARE NETWORK", s->id);
+        for (char *p = v; *p; p++)
+            *p = g_ascii_toupper(*p);
+        c_section(k, v);
+        c_row(k, "Status", "Connected", NULL, &c->ok);
+        fmt_rate(v, sizeof v, s->rx_bps, c, TRUE);
+        c_row(k, "Download", v, &c->accent, NULL);
+        fmt_rate(v, sizeof v, s->tx_bps, c, TRUE);
+        c_row(k, "Upload", v, &c->second, NULL);
+        if (s->ip4[0])
+            c_row(k, "IPv4", s->ip4, NULL, NULL);
+        fmt_bytes(a, sizeof a, (double)s->rx_total, c->byte_base);
+        fmt_bytes(b, sizeof b, (double)s->tx_total, c->byte_base);
+        g_snprintf(v, sizeof v, "%s / %s", a, b);
+        c_row(k, "Down / up since start", v, NULL, NULL);
+    }
+}
+
+static void card_bat(Card *k, const Model *m, int i)
+{
+    const Bat *b = &m->bat[i];
+    const Config *c = k->c;
+    char v[64];
+    gboolean charging = !strcmp(b->status, "Charging");
+    Rgba ring = b->pct <= c->bat_low && !charging ? c->crit : c->ok;
+    c_header(k, K_BAT, NULL, "Battery", b->model[0] ? b->model : b->id, b->pct, ring, NULL);
+    c_row(k, "State", b->status, NULL, NULL);
+    if (m->has_ac)
+        c_row(k, "Power source", m->ac_online ? "Mains" : "Battery", NULL, NULL);
+    if (b->hours >= 0) {
+        fmt_time(v, sizeof v, b->hours);
+        c_row(k, charging ? "Full in" : "Time left", v, NULL, NULL);
+    }
+    if (b->watts > 0.05) {
+        g_snprintf(v, sizeof v, "%.1f W", b->watts);
+        c_row(k, charging ? "Charging with" : "Power draw", v, NULL, NULL);
+    }
+    if (b->wh_full > 0) {
+        g_snprintf(v, sizeof v, "%.1f / %.1f Wh", b->wh_now, b->wh_full);
+        c_row(k, "Charge", v, NULL, NULL);
+    }
+    if (b->health >= 0) {
+        g_snprintf(v, sizeof v, "%.0f %%", b->health);
+        c_row(k, "Health", v, NULL, NULL);
+    }
+    if (b->cycles > 0) {
+        g_snprintf(v, sizeof v, "%d", b->cycles);
+        c_row(k, "Charge cycles", v, NULL, NULL);
+    }
+    if (b->volts > 0) {
+        g_snprintf(v, sizeof v, "%.2f V", b->volts);
+        c_row(k, "Voltage", v, NULL, NULL);
+    }
+    if (i == 0 && m->n_periph) {
+        c_section(k, "DEVICES");
+        for (int j = 0; j < m->n_periph; j++) {
+            g_snprintf(v, sizeof v, "%.0f %%", m->periph[j].pct);
+            c_bar(k, m->periph[j].name, v, m->periph[j].pct / 100, m->periph[j].pct <= c->bat_low ? c->crit : c->ok);
+        }
+    }
+}
+
+static void card_sensors(Card *k, const Model *m)
+{
+    const Config *c = k->c;
+    char v[32] = "";
+    int fans = 0;
+    if (m->main_temp > 0)
+        g_snprintf(v, sizeof v, "%.0f °C", m->main_temp);
+    c_header(k, K_SENS, NULL, "Sensors", "Temperatures and fans", -1, heat(c, m->main_temp, c->accent), v);
+    c_chart(k, &m->h_temp, heat(c, m->main_temp, c->accent), NULL, c->accent, c->temp_crit);
+    c_section(k, "TEMPERATURES");
+    for (int i = 0; i < m->n_sens; i++) {
+        if (m->sens[i].unit == 'C')
+            c_temp_row(k, m->sens[i].name, m->sens[i].value);
+        else
+            fans++;
+    }
+    if (fans) {
+        c_section(k, "FANS");
+        for (int i = 0; i < m->n_sens; i++) {
+            if (m->sens[i].unit != 'R' || m->sens[i].value < 0)
+                continue;
+            g_snprintf(v, sizeof v, "%.0f rpm", m->sens[i].value);
+            c_row(k, m->sens[i].name, v, NULL, NULL);
+        }
+    }
+}
+
+/* Draws the inside of one card at x, y; returns its height. */
+static double card(cairo_t *cr, const Model *m, const Config *c, const Pal *p, Kind kind, int i, double x, double y, double w,
+                   gboolean with_gear, Rect *gear_rect)
+{
+    Card k = {cr, c, *p, x + CARD_PAD, y + CARD_PAD, w - 2 * CARD_PAD, with_gear, gear_rect};
+    switch (kind) {
+    case K_CPU: card_cpu(&k, m); break;
+    case K_MEM: card_mem(&k, m); break;
+    case K_GPU: card_gpu(&k, m, i); break;
+    case K_DISK: card_disk(&k, m, i); break;
+    case K_NET: card_net(&k, m, i); break;
+    case K_BAT: card_bat(&k, m, i); break;
+    default: card_sensors(&k, m); break;
+    }
+    return k.y - y + CARD_PAD - 4;
+}
+
+void draw_popup(cairo_t *cr, const Model *m, const Config *c, gboolean dark, int kind, const char *id, double max_h,
+                double *out_w, double *out_h, Rect *gear_rect)
+{
+    Pal p = dark ? (Pal){{0.105, 0.11, 0.13, 0.97}, {1, 1, 1, 0.93}, {1, 1, 1, 0.56}, {1, 1, 1, 0.10}, {1, 1, 1, 0.14}}
+                 : (Pal){{0.965, 0.965, 0.975, 0.98}, {0, 0, 0, 0.88}, {0, 0, 0, 0.56}, {0, 0, 0, 0.08}, {0, 0, 0, 0.16}};
+    struct {
+        Kind kind;
+        int i;
+        double h;
+    } cards[MAX_ITEMS];
+    int n = 0;
+    gboolean combined = !strcmp(c->popup, "combined"), alone = !strcmp(c->popup, "device") && id;
+    /* the clicked device first, then the others of its kind, then (combined) every other kind */
+    for (int pass = 0; pass < 2; pass++)
+        for (int o = 0; o < c->n_order; o++) {
+            Kind k = c->order[o];
+            if (!combined && (int)k != kind)
+                continue;
+            for (int i = 0, count = model_count(m, k); i < count && n < MAX_ITEMS; i++) {
+                gboolean clicked = (int)k == kind && id && !strcmp(model_id(m, k, i), id);
+                if (model_visible(m, c, k, i) && clicked == (pass == 0) && (clicked || !alone)) {
+                    cards[n].kind = k;
+                    cards[n].i = i;
+                    cards[n].h = card(draw_scratch(), m, c, &p, k, i, 0, 0, c->card_w, n == 0, NULL);
+                    n++;
+                }
+            }
+        }
+    /* flow: fill a column, start the next one when a card no longer fits under the last */
+    double x = 0, y = 0, width = 0, height = 0;
+    for (int j = 0; j < n; j++) {
+        if (y > 0 && y + cards[j].h > max_h) {
+            x += c->card_w + CARD_GAP;
+            y = 0;
+        }
+        if (cr) {
+            rounded(cr, x + 0.5, y + 0.5, c->card_w - 1, cards[j].h - 1, CARD_RADIUS);
+            src(cr, p.bg);
+            cairo_fill_preserve(cr);
+            src(cr, p.border);
+            cairo_set_line_width(cr, 1);
+            cairo_stroke(cr);
+            card(cr, m, c, &p, cards[j].kind, cards[j].i, x, y, c->card_w, j == 0, gear_rect);
+        }
+        width = x + c->card_w;
+        height = MAX(height, y + cards[j].h);
+        y += cards[j].h + CARD_GAP;
+    }
+    if (out_w)
+        *out_w = ceil(width);
+    if (out_h)
+        *out_h = ceil(height);
+}
+
+double draw_panel(cairo_t *cr, const Model *m, const Config *c, int h, Rgba fg, double max_w, Item *items, int *n_items,
+                  int active_kind, const char *active_id)
+{
+    for (int level = 0; level < FIT_LEVELS; level++) {
+        fit_level(c, level);
+        if (max_w <= 0 || level == FIT_LEVELS - 1 || panel_pass(draw_scratch(), m, c, h, fg, NULL, NULL, -1, NULL) <= max_w)
+            break;
+    }
+    return panel_pass(cr, m, c, h, fg, items, n_items, active_kind, active_id);
+}

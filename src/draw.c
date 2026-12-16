@@ -1056,6 +1056,58 @@ static void card_disk(Card *k, const Model *m, int i)
     }
 }
 
+/* Two shares of one server lie on one disk there when they are as large and as full as each
+ * other; NFS and Samba count the same disk a few percent apart, so that much is allowed. */
+static gboolean same_disk(const Share *a, const Share *b)
+{
+    double slack = 0.05 * (double)MAX(a->total, b->total);
+    return fabs((double)a->total - (double)b->total) <= slack && fabs((double)a->used - (double)b->used) <= slack;
+}
+
+/* The disks of other computers that are mounted over the network: one bar for each disk there
+ * (shares of one disk are as full as each other, so they are told together), its shares under it. */
+static void c_shares(Card *k, const Model *m)
+{
+    const Config *c = k->c;
+    gboolean done[MAX_SHARES] = {FALSE};
+    for (int i = 0; i < m->n_share; i++) {
+        const Share *s = &m->share[i];
+        char label[96], value[64], names[200], a[24], b[24], protos[32];
+        if (done[i])
+            continue;
+        if (i == 0)
+            c_section(k, "NETWORK DISKS");
+        g_strlcpy(names, s->name, sizeof names);
+        g_strlcpy(protos, s->proto, sizeof protos);
+        for (int j = i + 1; j < m->n_share; j++) {
+            const Share *o = &m->share[j];
+            if (strcmp(o->server, s->server) || o->ok != s->ok || !same_disk(s, o))
+                continue;
+            done[j] = TRUE;
+            g_strlcat(names, ", ", sizeof names);
+            g_strlcat(names, o->name, sizeof names);
+            if (!strstr(protos, o->proto)) {
+                g_strlcat(protos, ", ", sizeof protos);
+                g_strlcat(protos, o->proto, sizeof protos);
+            }
+        }
+        g_snprintf(label, sizeof label, "%s · %s", s->server, protos);
+        if (s->ok) {
+            fmt_bytes(a, sizeof a, (double)s->used, c->byte_base);
+            fmt_bytes(b, sizeof b, (double)s->total, c->byte_base);
+            g_snprintf(value, sizeof value, "%s / %s", a, b);
+            double frac = s->total ? (double)s->used / (double)s->total : 0;
+            c_bar(k, label, value, frac, level(c, frac * 100, c->accent));
+            k->y -= 7;
+        } else {
+            c_row(k, label, s->known ? "not answering" : "asking", NULL, s->known ? &c->warn : &k->p.dim);
+            k->y -= 4;
+        }
+        text(k->cr, k->x, k->y + 10, names, SMALL, FALSE, k->p.dim, 0, k->w);
+        k->y += 20;
+    }
+}
+
 static void card_net(Card *k, const Model *m, int i)
 {
     const Net *n = &m->net[i];
@@ -1129,6 +1181,8 @@ static void card_net(Card *k, const Model *m, int i)
         g_snprintf(v, sizeof v, "%s / %s", a, b);
         c_row(k, "Down / up since start", v, NULL, NULL);
     }
+    if (!n->software) /* under the network in use, wired or wireless alike */
+        c_shares(k, m);
 }
 
 static void card_bat(Card *k, const Model *m, int i)

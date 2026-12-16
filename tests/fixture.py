@@ -67,6 +67,12 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
               "34 30 8:1 /home/sub /mnt/again rw - ext4 /dev/sda1 rw"]
     if usb_disk:
         mounts.append("33 30 8:17 / /mnt/data rw - vfat /dev/sdb1 rw")
+    # three shares of a server, two of them on one disk there (the fixture folder stands in for both)
+    mounts += ["40 30 0:50 / /mnt/nas/media rw - nfs4 nas.lan:/volume1/media rw",
+               "41 30 0:51 / /mnt/nas/My\\040Backups rw - cifs //nas.lan/My\\040Backups rw",
+               "42 30 0:52 / /mnt/gone rw - fuse.sshfs roman@far.example:/srv rw"]
+    for folder in ("mnt/nas/media", "mnt/nas/My Backups"):
+        os.makedirs(os.path.join(root, folder), exist_ok=True)
     write(root, "/proc/self/mountinfo", "\n".join(mounts))
 
     # networks: eth0 with a link, wlan0 (wireless) with or without one, lo never shown

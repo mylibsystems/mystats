@@ -32,7 +32,7 @@ macOS, made for Xubuntu.
   | Graphics | usage chart, temperature, frequency, memory, driver (Intel i915, AMD amdgpu; others as far as the kernel tells) |
   | Memory | usage chart; applications, cache, free; swap; compressed memory (zram); largest processes |
   | Disks | read and write chart and speeds, how busy, temperature, totals since start, SMART health (status, bad sectors, hours powered on, last self-test), every mounted volume with its space |
-  | Networks | download and upload chart and speeds, link speed, Wi-Fi network, signal and band, IPv4, IPv6, MAC, totals; the VPN running over it |
+  | Networks | download and upload chart and speeds, link speed, Wi-Fi network, signal and band, IPv4, IPv6, MAC, totals; the VPN running over it; the disks mounted over the network (how full, which shares) |
   | Bluetooth | radio on or off, transfer speed with its chart and totals, the devices it knows, which are connected, their batteries |
 | Battery | level, state, time left, power draw, charge, health, cycles, voltage; batteries of mice, keyboards, phones |
   | Sensors | every temperature and fan the kernel offers, coloured by how hot |
@@ -93,7 +93,7 @@ whenever it changes. `mystats --defaults` prints every key with its default.
 | `cpu`, `gpu`, `memory`, `disk`, `network`, `bluetooth`, `battery`, `sensors` | `enabled`, `widgets` (in the order drawn: `icon`, `label`, `mini`, `line_chart`, `bar_chart`, `pie_chart`, `speed`, `battery`) |
 | `gpu` | `show_asleep` (false: a powered-down card is not shown) |
 | `disk` | `ignore` (name prefixes never shown), `mounts_every_s`, `temperature_every_s`, `smart` (true), `smart_every_s` |
-| `network` | `show_inactive` (false: no link, not shown), `show_software` (false: a VPN is not an item of its own), `ignore`, `unit` (bytes, bits) |
+| `network` | `show_inactive` (false: no link, not shown), `show_software` (false: a VPN is not an item of its own), `ignore`, `unit` (bytes, bits), `shares` (true: the disks mounted over the network, NFS, Samba, sshfs, are listed on the network's card), `shares_every_s` (60) |
 | `bluetooth` | `show_off` (false: a radio that is switched off is not shown) |
 | `battery` | `show_percent`, `every_s` |
 | `sensors` | `sensor` (the one on the panel: `cpu`, `hottest`, `average`, or a sensor's name), `every_s`, `rescan_s` |

@@ -43,6 +43,8 @@ const ConfigDefault CONFIG_DEFAULTS[] = {
     {"network", "widgets", "speed"},
     {"network", "show_inactive", "false"},
     {"network", "show_software", "false"},
+    {"network", "shares", "true"},
+    {"network", "shares_every_s", "60"},
     {"network", "ignore", "lo;docker;veth;virbr;br-"},
     {"network", "unit", "bytes"},
     {"battery", "enabled", "true"},
@@ -176,6 +178,8 @@ void config_load(Config *c, const char *path)
     g_strlcpy(c->net_unit, str("network", "unit"), sizeof c->net_unit);
     c->net_show_inactive = flag("network", "show_inactive");
     c->net_show_software = flag("network", "show_software");
+    c->net_shares = flag("network", "shares");
+    c->shares_every_s = num("network", "shares_every_s", 5, 86400);
     c->bat_percent = flag("battery", "show_percent");
     c->bt_show_off = flag("bluetooth", "show_off");
     c->battery_every_s = num("battery", "every_s", 1, 3600);

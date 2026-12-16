@@ -112,6 +112,10 @@ PAGES = [
             ("network", "ignore", "Never shown", "Interface names that start with one of these, separated by semicolons.", "entry", None),
             ("network", "unit", "Speeds in", "bytes: MB/s. bits: Mb/s, as providers sell it.", "combo", ["bytes", "bits"]),
         ]),
+        ("Network disks", [
+            ("network", "shares", "Show the disks mounted over the network", "NFS, Samba and sshfs mounts, on the card of the network in use: how full each is and which shares it holds.", "switch", None),
+            ("network", "shares_every_s", "Asked every, seconds", "And at once when the card opens. A server that does not answer never holds the panel up.", "spin", (5, 86400)),
+        ]),
     ]),
     kind_page("bluetooth", [
         ("When the radio is off", [

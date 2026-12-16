@@ -25,9 +25,10 @@ typedef struct {
     gboolean ok;
 } SlowSpace;
 typedef struct {
-    int n_mounts, n_temps, n_disks, n_bt;
+    int n_mounts, n_temps, n_disks, n_bt, n_shares;
     gboolean smart, bluez;                 /* ask the disks' health, the radios' devices */
     SlowSpace space[SLOW_PATHS];           /* how full each mounted file system is */
+    SlowSpace share[MAX_SHARES];           /* and each disk mounted over the network */
     char temp_path[SLOW_TEMPS][256];       /* the drives' temperature files */
     double temp[SLOW_TEMPS];
     char disk[MAX_DISKS][32], bt[MAX_BT][16];

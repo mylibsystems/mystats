@@ -14,6 +14,7 @@
 #define MAX_PERIPH 8
 #define MAX_SENSORS 64
 #define MAX_TOP 10
+#define MAX_SHARES 8
 #define MAX_BT 2
 #define MAX_BTDEV 12
 
@@ -149,6 +150,13 @@ typedef struct {
     BtInfo info;
 } Bt;
 
+/* A disk of another computer, mounted over the network (NFS, Samba, sshfs). */
+typedef struct {
+    char path[200], name[48], server[64], proto[8];
+    guint64 total, used;
+    gboolean known, ok; /* known: its server was asked; ok: and answered */
+} Share;
+
 typedef struct {
     int pid;
     char name[32];
@@ -172,6 +180,8 @@ typedef struct {
     gboolean has_ac, ac_online;
     Bt bt[MAX_BT];
     int n_bt;
+    Share share[MAX_SHARES];
+    int n_share;
     Sensor sens[MAX_SENSORS];
     int n_sens;
     double main_temp; /* the sensor the panel shows, < 0 = none */
@@ -179,7 +189,7 @@ typedef struct {
     Proc top_cpu[MAX_TOP], top_mem[MAX_TOP];
     int n_top;
     GHashTable *proc_prev;
-    gint64 t_prev, t_sens, t_scan, t_mounts, t_bat, t_dtemp, t_gpu, t_top, t_smart;
+    gint64 t_prev, t_sens, t_scan, t_mounts, t_bat, t_dtemp, t_gpu, t_top, t_smart, t_shares;
     guint64 tick;
     guint64 rev; /* goes up whenever the model changes: what was laid out for one rev holds for it */
 } Model;

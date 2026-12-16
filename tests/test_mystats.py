@@ -198,6 +198,18 @@ class CollectTest(Machine):
         with open(os.path.join(runtime, "mystats-started")) as f:
             self.assertEqual(f.read(), "7")
 
+    def test_the_disks_mounted_over_the_network_are_on_the_network_card(self):
+        self.machine()
+        d = self.dump()
+        self.assertEqual(d["share.0"], "/mnt/nas/media media NFS nas.lan answered=1 sized=1")
+        self.assertEqual(d["share.1"], "/mnt/nas/My Backups My Backups SMB nas.lan answered=1 sized=1")
+        # its folder is not there: the server does not answer, and nothing waits for it
+        self.assertEqual(d["share.2"], "/mnt/gone gone SSH far.example answered=0 sized=0")
+        with_them = self.card_height("network")
+        self.set(network={"shares": "false"})
+        self.assertNotIn("share.0", self.dump())
+        self.assertLess(self.card_height("network"), with_them)
+
     def test_the_battery(self):
         self.machine()
         d = self.dump()

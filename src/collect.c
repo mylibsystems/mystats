@@ -32,6 +32,10 @@ static int n_listed;                /* the mounted file systems now, listed in a
 static gboolean want_space;         /* ask how full they are */
 static SlowSpace space[SLOW_PATHS]; /* the last answer to that */
 static int n_space;
+static int n_shares_listed;         /* the disks mounted over the network now, listed in ask.share */
+static gboolean want_shares;
+static SlowSpace share_space[MAX_SHARES];
+static int n_share_space;
 
 void collect_set_root(const char *r)
 {
@@ -606,12 +610,61 @@ static void unescape(char *s)
     *o = '\0';
 }
 
-/* Which file systems of each disk are mounted, how full they are, and the disks' labels. How
- * full comes from the slow lane: `refresh` asks it again, and so does a mount it has not told of. */
-static void collect_mounts(Model *m, gboolean refresh)
+static const SlowSpace *space_of(const SlowSpace *list, int n, const char *path)
+{
+    for (int i = 0; i < n; i++)
+        if (!strcmp(list[i].path, path))
+            return &list[i];
+    return NULL;
+}
+
+/* A file system that lives on another computer, and the short name of how it is reached. */
+static const char *network_fs(const char *fs)
+{
+    static const char *const known[][2] = {{"nfs", "NFS"}, {"nfs4", "NFS"}, {"cifs", "SMB"}, {"smb3", "SMB"}, {"smbfs", "SMB"},
+                                           {"fuse.sshfs", "SSH"}, {"davfs", "DAV"}, {"ceph", "CEPH"}, {"fuse.glusterfs", "GLUSTER"}};
+    for (guint i = 0; i < G_N_ELEMENTS(known); i++)
+        if (!strcmp(fs, known[i][0]))
+            return known[i][1];
+    return NULL;
+}
+
+/* One disk mounted over the network: "//server/share" or "[user@]server:/folder" mounted at `path`. */
+static void share_add(Model *m, const char *proto, char *src, char *path)
+{
+    if (m->n_share >= MAX_SHARES)
+        return;
+    unescape(src);
+    unescape(path);
+    const char *full = P("%s", path), *host = src + strspn(src, "/"), *at = strchr(host, '@'), *slash = strrchr(path, '/');
+    for (int i = 0; i < m->n_share; i++)
+        if (!strcmp(m->share[i].path, path))
+            return;
+    Share *s = &m->share[m->n_share++];
+    memset(s, 0, sizeof *s);
+    if (at && at < host + strcspn(host, ":/"))
+        host = at + 1;
+    g_strlcpy(s->path, path, sizeof s->path);
+    g_strlcpy(s->name, slash && slash[1] ? slash + 1 : path, sizeof s->name);
+    g_strlcpy(s->server, host, MIN(sizeof s->server, strcspn(host, ":/") + 1));
+    g_strlcpy(s->proto, proto, sizeof s->proto);
+    g_strlcpy(ask.share[n_shares_listed++].path, full, sizeof ask.share[0].path);
+    const SlowSpace *known = space_of(share_space, n_share_space, full);
+    want_shares |= !known; /* a share that was just mounted: ask at once */
+    s->known = known != NULL;
+    s->ok = known && known->ok;
+    s->total = s->ok ? known->total : 0;
+    s->used = s->ok ? known->used : 0;
+}
+
+/* Which file systems of each disk are mounted, how full they are, and the disks' labels; and the
+ * disks mounted over the network. How full comes from the slow lane: `refresh` asks it again,
+ * and so does a mount it has not told of. */
+static void collect_mounts(Model *m, const Config *c, gboolean refresh)
 {
     gboolean missing = FALSE;
     n_listed = 0;
+    m->n_share = n_shares_listed = 0;
     for (int i = 0; i < m->n_disk; i++) {
         m->disk[i].n_mounts = 0;
         m->disk[i].label[0] = '\0';
@@ -623,7 +676,14 @@ static void collect_mounts(Model *m, gboolean refresh)
             char *sep = strstr(*l, " - ");
             char devno[32], mroot[256], path[256], fs[32], src[256], part[64] = "";
             if (!sep || sscanf(*l, "%*d %*d %31s %255s %255s", devno, mroot, path) != 3 ||
-                sscanf(sep + 3, "%31s %255s", fs, src) != 2 || strcmp(mroot, "/"))
+                sscanf(sep + 3, "%31s %255s", fs, src) != 2)
+                continue;
+            if (network_fs(fs)) {
+                if (c->net_shares)
+                    share_add(m, network_fs(fs), src, path);
+                continue;
+            }
+            if (strcmp(mroot, "/"))
                 continue;
             if (strncmp(devno, "0:", 2))
                 link_name(P("/sys/dev/block/%s", devno), part, sizeof part, NULL, 0);
@@ -639,10 +699,7 @@ static void collect_mounts(Model *m, gboolean refresh)
                 continue;
             unescape(path);
             const char *full = P("%s", path);
-            const SlowSpace *known = NULL;
-            for (int k = 0; k < n_space && !known; k++)
-                if (!strcmp(space[k].path, full))
-                    known = &space[k];
+            const SlowSpace *known = space_of(space, n_space, full);
             if (n_listed < SLOW_PATHS)
                 g_strlcpy(ask.space[n_listed++].path, full, sizeof ask.space[0].path);
             missing |= !known;
@@ -768,7 +825,7 @@ static void collect_disks(Model *m, const Config *c, gint64 now, double dt, gboo
     }
     if (changed || detail || due(&m->t_mounts, c->mounts_every_s, now)) {
         m->t_mounts = now;
-        collect_mounts(m, TRUE);
+        collect_mounts(m, c, TRUE);
     }
     /* health: once when a disk appears, so its card is whole the first time it opens, then while it is open */
     if (!c->disk_smart)
@@ -1212,21 +1269,30 @@ static void collect_top(Model *m, const Config *c, gint64 now)
 
 /* ------------------------------------------------------------------ all of it */
 
+/* The new answers in place of the old; TRUE when they say something else. */
+static gboolean spaces_take(SlowSpace *old, int *n_old, const SlowSpace *new, int n_new)
+{
+    gboolean differs = n_new != *n_old;
+    for (int i = 0; i < n_new && !differs; i++)
+        differs = strcmp(new[i].path, old[i].path) || new[i].total != old[i].total || new[i].used != old[i].used ||
+                  new[i].ok != old[i].ok;
+    memcpy(old, new, sizeof(SlowSpace) * (size_t)n_new);
+    *n_old = n_new;
+    return differs;
+}
+
 gboolean collect_merge(Model *m, const Config *c)
 {
     static SlowJob got;
     gboolean changed = FALSE;
     if (!slow_take(&got))
         return FALSE;
-    if (got.n_mounts) {
-        changed = got.n_mounts != n_space;
-        for (int i = 0; i < got.n_mounts && !changed; i++)
-            changed = strcmp(got.space[i].path, space[i].path) || got.space[i].total != space[i].total ||
-                      got.space[i].used != space[i].used || got.space[i].ok != space[i].ok;
-        memcpy(space, got.space, sizeof(SlowSpace) * (size_t)got.n_mounts);
-        n_space = got.n_mounts;
-        collect_mounts(m, FALSE);
-    }
+    if (got.n_mounts)
+        changed |= spaces_take(space, &n_space, got.space, got.n_mounts);
+    if (got.n_shares)
+        changed |= spaces_take(share_space, &n_share_space, got.share, got.n_shares);
+    if (got.n_mounts || got.n_shares)
+        collect_mounts(m, c, FALSE);
     for (int i = 0; i < got.n_temps; i++)
         for (int k = 0; k < m->n_sens; k++) {
             Sensor *s = &m->sens[k];
@@ -1262,7 +1328,8 @@ gboolean collect_merge(Model *m, const Config *c)
 static void post(const Model *m)
 {
     ask.n_mounts = want_space ? n_listed : 0;
-    if (!ask.n_mounts && !ask.n_temps && !ask.smart && !ask.bluez)
+    ask.n_shares = want_shares ? n_shares_listed : 0;
+    if (!ask.n_mounts && !ask.n_shares && !ask.n_temps && !ask.smart && !ask.bluez)
         return;
     ask.n_disks = m->n_disk;
     for (int i = 0; i < m->n_disk; i++)
@@ -1271,7 +1338,7 @@ static void post(const Model *m)
     for (int i = 0; i < m->n_bt; i++)
         g_strlcpy(ask.bt[i], m->bt[i].id, sizeof ask.bt[i]);
     if (slow_post(&ask)) {
-        want_space = ask.smart = ask.bluez = FALSE;
+        want_space = want_shares = ask.smart = ask.bluez = FALSE;
         ask.n_temps = 0;
     }
 }
@@ -1306,6 +1373,11 @@ void collect(Model *m, const Config *c, CollectMode mode, unsigned focus)
     collect_gpu(m, c, now, dt, rates);
     collect_disks(m, c, now, dt, rates, OPEN(K_DISK));
     collect_nets(m, c, dt, rates, OPEN(K_NET));
+    /* the network disks: now and then, and at once when the network's card opens */
+    static gboolean net_was_open;
+    if (m->n_share && (due(&m->t_shares, c->shares_every_s, now) || (OPEN(K_NET) && !net_was_open)))
+        want_shares = TRUE;
+    net_was_open = OPEN(K_NET);
     if (OPEN(K_BAT) || due(&m->t_bat, c->battery_every_s, now))
         collect_batteries(m, rates);
     collect_bt(m, dt, rates, OPEN(K_BT));
@@ -1416,6 +1488,11 @@ void model_dump(const Model *m, const Config *c, GString *o)
         g_string_append_printf(o, "bluetooth.%s.on=%d\nbluetooth.%s.links=%d\nbluetooth.%s.visible=%d\nbluetooth.%s.rx_bps=%.0f\nbluetooth.%s.tx_bps=%.0f\n", m->bt[i].id,
                                m->bt[i].on, m->bt[i].id, m->bt[i].links, m->bt[i].id, model_visible(m, c, K_BT, i), m->bt[i].id,
                                m->bt[i].rx_bps, m->bt[i].id, m->bt[i].tx_bps);
+    for (int i = 0; i < m->n_share; i++) {
+        const Share *s = &m->share[i];
+        g_string_append_printf(o, "share.%d=%s %s %s %s answered=%d sized=%d\n", i, s->path, s->name, s->proto, s->server, s->ok,
+                               s->total > 0 && s->used <= s->total);
+    }
     g_string_append_printf(o, "sensors.main=%.1f\n", m->main_temp);
     for (int i = 0; i < m->n_sens; i++)
         g_string_append_printf(o, "sensors.%c.%s=%.1f\n", m->sens[i].unit, m->sens[i].name, m->sens[i].value);

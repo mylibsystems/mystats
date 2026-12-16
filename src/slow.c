@@ -1,5 +1,5 @@
 /* MyStats: what cannot be read in an instant. How full a file system is, how warm a drive is,
- * what a disk says of its health (asked from UDisks2) and who the Bluetooth radio knows (asked
+ * how full a disk mounted over the network is, what a disk says of its health (asked from UDisks2) and who the Bluetooth radio knows (asked
  * from BlueZ) each wait for a device or for another program, and a disk that is failing or a
  * service that hangs can take seconds to answer. So none of it is asked on the thread that
  * paints: collect.c posts a job here, a single worker thread runs it, and the answers are merged
@@ -178,21 +178,85 @@ static double number_in(const char *path)
     return end == text ? -1 : v;
 }
 
+static void measure(SlowSpace *s)
+{
+    struct statvfs vfs;
+    s->ok = !statvfs(s->path, &vfs) && vfs.f_blocks;
+    if (!s->ok)
+        return;
+    s->total = (guint64)vfs.f_blocks * vfs.f_frsize;
+    /* what `df` calls used: the part root keeps for itself is not free to the user */
+    s->used = s->total - (guint64)vfs.f_bfree * vfs.f_frsize;
+    guint64 reach = s->used + (guint64)vfs.f_bavail * vfs.f_frsize;
+    if (reach && reach < s->total)
+        s->total = reach;
+}
+
+/* A disk of another computer answers when that computer does, and a server that is gone can
+ * keep its asker waiting for minutes. So the network disks have an asker of their own, and this
+ * lane waits for it only a moment: while it is held up they read as not answering, and the
+ * disks of this computer go on being measured. */
+#define SHARES_WAIT_US 1500000
+static GMutex net_lock;
+static GCond net_wake;
+static SlowSpace net_list[MAX_SHARES];
+static int net_n;
+static enum { NET_IDLE, NET_ASKING, NET_ANSWERED } net_state;
+
+static gpointer net_worker(gpointer unused)
+{
+    static SlowSpace mine[MAX_SHARES];
+    g_mutex_lock(&net_lock);
+    for (;;) {
+        while (net_state != NET_ASKING)
+            g_cond_wait(&net_wake, &net_lock);
+        int n = net_n;
+        memcpy(mine, net_list, sizeof mine);
+        g_mutex_unlock(&net_lock);
+        for (int i = 0; i < n; i++)
+            measure(&mine[i]);
+        g_mutex_lock(&net_lock);
+        memcpy(net_list, mine, sizeof mine);
+        net_state = NET_ANSWERED;
+        g_cond_broadcast(&net_wake);
+    }
+    return NULL;
+}
+
+static void ask_shares(SlowJob *j)
+{
+    static gboolean started;
+    gboolean answered = FALSE;
+    g_mutex_lock(&net_lock);
+    if (!started) {
+        started = TRUE;
+        g_thread_unref(g_thread_new("mystats-net", net_worker, NULL));
+    }
+    if (net_state != NET_ASKING) { /* else: still held up by a server from the time before */
+        memcpy(net_list, j->share, sizeof net_list);
+        net_n = j->n_shares;
+        net_state = NET_ASKING;
+        g_cond_broadcast(&net_wake);
+        gint64 until = g_get_monotonic_time() + SHARES_WAIT_US;
+        while (net_state == NET_ASKING && g_cond_wait_until(&net_wake, &net_lock, until))
+            ;
+        answered = net_state == NET_ANSWERED;
+        if (answered) {
+            memcpy(j->share, net_list, sizeof j->share);
+            net_state = NET_IDLE;
+        }
+    }
+    g_mutex_unlock(&net_lock);
+    for (int i = 0; !answered && i < j->n_shares; i++)
+        j->share[i].ok = FALSE;
+}
+
 static void run(SlowJob *j)
 {
-    for (int i = 0; i < j->n_mounts; i++) {
-        SlowSpace *s = &j->space[i];
-        struct statvfs vfs;
-        s->ok = !statvfs(s->path, &vfs) && vfs.f_blocks;
-        if (!s->ok)
-            continue;
-        s->total = (guint64)vfs.f_blocks * vfs.f_frsize;
-        /* what `df` calls used: the part root keeps for itself is not free to the user */
-        s->used = s->total - (guint64)vfs.f_bfree * vfs.f_frsize;
-        guint64 reach = s->used + (guint64)vfs.f_bavail * vfs.f_frsize;
-        if (reach && reach < s->total)
-            s->total = reach;
-    }
+    for (int i = 0; i < j->n_mounts; i++)
+        measure(&j->space[i]);
+    if (j->n_shares)
+        ask_shares(j);
     for (int i = 0; i < j->n_temps; i++)
         j->temp[i] = number_in(j->temp_path[i]);
     GDBusConnection *bus = j->smart || j->bluez ? system_bus() : NULL;

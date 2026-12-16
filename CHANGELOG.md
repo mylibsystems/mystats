@@ -1,3 +1,9 @@
+## v0.5.0 (2026-12-16)
+
+### Feat
+
+- the Bluetooth card shows the transfer speed with its chart and the totals
+
 ## v0.4.0 (2026-12-16)
 
 ### Feat

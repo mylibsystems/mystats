@@ -1009,8 +1009,44 @@ static void collect_batteries(Model *m, gboolean rates)
 
 /* ------------------------------------------------------------------ bluetooth */
 
-/* Each radio, whether it is switched on (its rfkill switch) and how many links it holds. */
-static void collect_bt(Model *m, gboolean detail)
+/* The bytes a radio has received and sent since it came up. The kernel tells them to anyone
+ * through its HCI socket (what hciconfig prints); the structure is the kernel's hci_dev_info.
+ * Under a made-up root (the tests) they are the two numbers of the radio's "bytes" file. */
+static gboolean bt_bytes(const char *id, guint64 *rx, guint64 *tx)
+{
+    if (root[0]) {
+        char *text = NULL;
+        gboolean ok = g_file_get_contents(P("/sys/class/bluetooth/%s/bytes", id), &text, NULL, NULL) &&
+                      sscanf(text, "%" G_GUINT64_FORMAT " %" G_GUINT64_FORMAT, rx, tx) == 2;
+        g_free(text);
+        return ok;
+    }
+    struct {
+        guint16 dev_id;
+        char name[8];
+        guint8 bdaddr[6];
+        guint32 flags;
+        guint8 type, features[8];
+        guint32 pkt_type, link_policy, link_mode;
+        guint16 acl_mtu, acl_pkts, sco_mtu, sco_pkts;
+        guint32 err_rx, err_tx, cmd_tx, evt_rx, acl_tx, acl_rx, sco_tx, sco_rx, byte_rx, byte_tx;
+    } info = {0};
+    static int fd = -2;
+    if (fd == -2)
+        fd = socket(31 /* AF_BLUETOOTH */, SOCK_RAW | SOCK_CLOEXEC, 1 /* BTPROTO_HCI */);
+    if (fd < 0 || strncmp(id, "hci", 3))
+        return FALSE;
+    info.dev_id = (guint16)atoi(id + 3);
+    if (ioctl(fd, _IOR('H', 211, int) /* HCIGETDEVINFO */, &info) < 0)
+        return FALSE;
+    *rx = info.byte_rx;
+    *tx = info.byte_tx;
+    return TRUE;
+}
+
+/* Each radio, whether it is switched on (its rfkill switch), how many links it holds and how
+ * fast it is moving data. */
+static void collect_bt(Model *m, double dt, gboolean rates, gboolean detail)
 {
     for (int i = 0; i < m->n_bt; i++) {
         m->bt[i].seen = FALSE;
@@ -1046,6 +1082,21 @@ static void collect_bt(Model *m, gboolean detail)
                 b->on = FALSE;
         if (own)
             closedir(own);
+        if (rates) {
+            guint64 rx = 0, tx = 0;
+            b->counted = b->on && bt_bytes(b->id, &rx, &tx);
+            b->rx_bps = b->tx_bps = 0;
+            /* the counters are 32 bits wide and start again when the radio does: a step back is no speed */
+            if (b->counted && b->primed && dt > 0 && rx >= b->p_rx && tx >= b->p_tx) {
+                b->rx_bps = (double)(rx - b->p_rx) / dt;
+                b->tx_bps = (double)(tx - b->p_tx) / dt;
+            }
+            b->p_rx = b->rx_total = rx;
+            b->p_tx = b->tx_total = tx;
+            b->primed = b->counted;
+            hist_push(&b->h_rx, b->rx_bps);
+            hist_push(&b->h_tx, b->tx_bps);
+        }
     }
     for (int j = 0; j < n_names; j++) { /* "hci0:256" is a link of hci0 */
         char *colon = strchr(names[j], ':');
@@ -1153,7 +1204,7 @@ void collect(Model *m, const Config *c, CollectMode mode)
     collect_nets(m, c, dt, rates, detail);
     if (detail || due(&m->t_bat, c->battery_every_s, now))
         collect_batteries(m, rates);
-    collect_bt(m, detail);
+    collect_bt(m, dt, rates, detail);
     if (detail)
         collect_top(m, c, now);
 }
@@ -1254,8 +1305,9 @@ void model_dump(const Model *m, const Config *c, GString *o)
     for (int i = 0; i < m->n_periph; i++)
         g_string_append_printf(o, "battery.device%d=%s %.0f\n", i, m->periph[i].name, m->periph[i].pct);
     for (int i = 0; i < m->n_bt; i++)
-        g_string_append_printf(o, "bluetooth.%s.on=%d\nbluetooth.%s.links=%d\nbluetooth.%s.visible=%d\n", m->bt[i].id, m->bt[i].on,
-                               m->bt[i].id, m->bt[i].links, m->bt[i].id, model_visible(m, c, K_BT, i));
+        g_string_append_printf(o, "bluetooth.%s.on=%d\nbluetooth.%s.links=%d\nbluetooth.%s.visible=%d\nbluetooth.%s.rx_bps=%.0f\nbluetooth.%s.tx_bps=%.0f\n", m->bt[i].id,
+                               m->bt[i].on, m->bt[i].id, m->bt[i].links, m->bt[i].id, model_visible(m, c, K_BT, i), m->bt[i].id,
+                               m->bt[i].rx_bps, m->bt[i].id, m->bt[i].tx_bps);
     g_string_append_printf(o, "sensors.main=%.1f\n", m->main_temp);
     for (int i = 0; i < m->n_sens; i++)
         g_string_append_printf(o, "sensors.%c.%s=%.1f\n", m->sens[i].unit, m->sens[i].name, m->sens[i].value);

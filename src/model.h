@@ -129,6 +129,10 @@ typedef struct {
     char id[16], name[64], address[20];
     gboolean on, seen, discovering;
     int links; /* connections the radio holds now */
+    gboolean primed, counted; /* counted: the radio told its byte counters */
+    guint64 p_rx, p_tx, rx_total, tx_total;
+    double rx_bps, tx_bps;
+    Hist h_rx, h_tx;
     BtDev dev[MAX_BTDEV];
     int n_dev;
 } Bt;

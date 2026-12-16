@@ -33,7 +33,7 @@ macOS, made for Xubuntu.
   | Memory | usage chart; applications, cache, free; swap; compressed memory (zram); largest processes |
   | Disks | read and write chart and speeds, how busy, temperature, totals since start, SMART health (status, bad sectors, hours powered on, last self-test), every mounted volume with its space |
   | Networks | download and upload chart and speeds, link speed, Wi-Fi network, signal and band, IPv4, IPv6, MAC, totals; the VPN running over it |
-  | Bluetooth | radio on or off, the devices it knows, which are connected, their batteries |
+  | Bluetooth | radio on or off, transfer speed with its chart and totals, the devices it knows, which are connected, their batteries |
 | Battery | level, state, time left, power draw, charge, health, cycles, voltage; batteries of mice, keyboards, phones |
   | Sensors | every temperature and fan the kernel offers, coloured by how hot |
 

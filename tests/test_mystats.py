@@ -161,6 +161,7 @@ class CollectTest(Machine):
         self.machine()
         d = self.dump()
         self.assertEqual((d["bluetooth.hci0.on"], d["bluetooth.hci0.links"], d["bluetooth.hci0.visible"]), ("1", "2", "1"))
+        self.assertEqual((d["bluetooth.hci0.rx_bps"], d["bluetooth.hci0.tx_bps"]), ("10000", "2000"))
         self.tmp.cleanup()
         self.setUp()
         self.machine(first={"bluetooth_off": True})

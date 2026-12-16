@@ -1178,6 +1178,20 @@ static void card_bt(Card *k, const Model *m, int i)
     connected = MAX(connected, b->links);
     g_snprintf(v, sizeof v, "%d", connected);
     c_header(k, K_BT, NULL, "Bluetooth", b->name[0] ? b->name : b->id, -1, c->accent, b->on ? v : "off");
+    if (b->counted) {
+        char total[24];
+        c_chart(k, &b->h_rx, c->accent, &b->h_tx, c->second, 0);
+        fmt_rate(v, sizeof v, b->rx_bps, c, FALSE);
+        c_row(k, "Received", v, &c->accent, NULL);
+        fmt_rate(v, sizeof v, b->tx_bps, c, FALSE);
+        c_row(k, "Sent", v, &c->second, NULL);
+        fmt_bytes(total, sizeof total, (double)b->rx_total, c->byte_base);
+        g_snprintf(v, sizeof v, "%s", total);
+        c_row(k, "Received in all", v, NULL, NULL);
+        fmt_bytes(total, sizeof total, (double)b->tx_total, c->byte_base);
+        c_row(k, "Sent in all", total, NULL, NULL);
+        c_section(k, "DETAILS");
+    }
     c_row(k, "Radio", b->on ? "On" : "Off", NULL, b->on ? &c->ok : NULL);
     g_snprintf(v, sizeof v, "%d", connected);
     c_row(k, "Connected devices", v, NULL, NULL);

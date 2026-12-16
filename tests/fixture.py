@@ -140,6 +140,7 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
     # bluetooth: one radio with two links, switched on or off
     write(root, "/sys/class/bluetooth/hci0/rfkill1/soft", "1" if bluetooth_off else "0")
     write(root, "/sys/class/bluetooth/hci0/rfkill1/hard", "0")
+    write(root, "/sys/class/bluetooth/hci0/bytes", f"{50000 + 20000 * step} {9000 + 4000 * step}")  # 10000 and 2000 B/s
     for handle in (256, 257):
         os.makedirs(os.path.join(root, f"sys/class/bluetooth/hci0:{handle}"), exist_ok=True)
 

@@ -1,3 +1,9 @@
+## v0.6.0 (2026-12-16)
+
+### Feat
+
+- Launch at login, tabs in the settings, and a lighter plugin that a slow disk cannot stall
+
 ## v0.5.0 (2026-12-16)
 
 ### Feat

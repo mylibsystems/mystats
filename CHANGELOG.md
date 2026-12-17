@@ -1,3 +1,9 @@
+## v0.14.0 (2026-12-17)
+
+### Feat
+
+- widgets for USB devices, keyboards, pointing devices and cameras
+
 ## v0.13.2 (2026-12-17)
 
 ### Fix

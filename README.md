@@ -90,7 +90,7 @@ whenever it changes. `mystats --defaults` prints every key with its default.
 |---|---|
 | `general` | `autostart` (Launch at login, true; false keeps it off the panel after a login until `mystats --show` or MyStats in the applications menu starts it), `interval_s` (2), `history` (points in a chart, 60), `details` (true: a card ends with the technical details of its device), `details_every_s` (10, read only while their popup is open), `acceleration` (true: the graphics card's card tells the OpenGL and Vulkan versions and the video it decodes and encodes; its drivers are asked once through `glxinfo`, `vulkaninfo` and `vainfo`, those that are installed, and the answer is kept in `~/.cache/mystats/` until the kernel or the drivers change), `theme` (auto, dark, light), `popup` (device, kind, combined), `order` (the kinds from left to right), `font`, `byte_base` (1024, 1000) |
 | `panel` | `max_width_percent` (35), `spacing_px`, `chart_width_px`, `bar_width_px`, `label_size_percent`, `value_size_percent` |
-| `popup` | `card_width_px` (300), `chart_height_px`, `top_processes` (5) |
+| `popup` | `card_width_px` (300), `chart_height_px`, `top_processes` (5), `opacity_percent` (100: a card is solid; lower lets the windows behind show through) |
 | `cpu`, `gpu`, `memory`, `disk`, `network`, `bluetooth`, `sound`, `battery`, `sensors` | `enabled`, `widgets` (in the order drawn: `icon`, `label`, `mini`, `line_chart`, `bar_chart`, `pie_chart`, `speed`, `battery`) |
 | `gpu` | `show_asleep` (false: a powered-down card is not shown) |
 | `disk` | `ignore` (name prefixes never shown), `mounts_every_s`, `temperature_every_s`, `smart` (true), `smart_every_s` |

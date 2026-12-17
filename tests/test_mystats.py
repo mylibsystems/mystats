@@ -433,6 +433,18 @@ class PictureTest(Machine):
         self.set(sound={"programs": "false"})
         self.assertLess(self.size("--render-popup", "sound")[1], with_programs)
 
+    def test_a_card_is_solid_unless_the_settings_make_it_see_through(self):
+        self.machine()
+        self.assertEqual(ui.defaults()["popup"]["opacity_percent"], "100")
+        png = os.path.join(self.tmp.name, "out.png")
+        self.size("--render-popup", "cpu")
+        with open(png, "rb") as f:
+            solid = f.read()
+        self.set(popup={"opacity_percent": "60"})
+        self.size("--render-popup", "cpu")
+        with open(png, "rb") as f:
+            self.assertNotEqual(f.read(), solid)
+
     def test_the_strip_draws_itself_tighter_to_fit(self):
         self.machine()
         free, _ = self.size("--render-panel")

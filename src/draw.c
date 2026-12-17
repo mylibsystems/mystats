@@ -1523,8 +1523,11 @@ static double card(cairo_t *cr, const Model *m, const Config *c, const Pal *p, K
 void draw_popup(cairo_t *cr, const Model *m, const Config *c, gboolean dark, int kind, const char *id, double max_h,
                 double *out_w, double *out_h, Rect *gear_rect)
 {
-    Pal p = dark ? (Pal){{0.105, 0.11, 0.13, 0.97}, {1, 1, 1, 0.93}, {1, 1, 1, 0.56}, {1, 1, 1, 0.10}, {1, 1, 1, 0.14}}
-                 : (Pal){{0.965, 0.965, 0.975, 0.98}, {0, 0, 0, 0.88}, {0, 0, 0, 0.56}, {0, 0, 0, 0.08}, {0, 0, 0, 0.16}};
+    Pal p = dark ? (Pal){{0.105, 0.11, 0.13, 1}, {1, 1, 1, 0.93}, {1, 1, 1, 0.56}, {1, 1, 1, 0.10}, {1, 1, 1, 0.14}}
+                 : (Pal){{0.965, 0.965, 0.975, 1}, {0, 0, 0, 0.88}, {0, 0, 0, 0.56}, {0, 0, 0, 0.08}, {0, 0, 0, 0.16}};
+    /* solid unless the settings say otherwise: through a see-through card the lines and letters of the window
+     * behind it read as borders drawn around its own rows */
+    p.bg.a = c->popup_opacity / 100.0;
     /* the cards and their heights, kept for as long as the model and the question are the same:
      * the popup is measured to place its window and then painted, and lays out once for both */
     static struct {

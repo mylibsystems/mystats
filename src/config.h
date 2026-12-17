@@ -22,7 +22,7 @@ typedef struct {
     Kind order[K_COUNT];
     int n_order;
     int max_width_pct, spacing, chart_w, bar_w, label_pct, value_pct;
-    int card_w, top_n, chart_h;
+    int card_w, top_n, chart_h, popup_opacity;
     gboolean enabled[K_COUNT];
     char widgets[K_COUNT][96];
     char disk_ignore[160], net_ignore[160], net_unit[8], sensor[64], hidden[1024];

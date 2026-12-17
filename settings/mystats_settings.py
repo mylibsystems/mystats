@@ -87,6 +87,7 @@ PAGES = [
             ("popup", "card_width_px", "Width of a card, pixels", "", "spin", (240, 600)),
             ("popup", "chart_height_px", "Height of a chart, pixels", "", "spin", (24, 240)),
             ("popup", "top_processes", "Processes listed", "The busiest and the largest, read only while a popup is open. 0 lists none.", "spin", (0, 10)),
+            ("popup", "opacity_percent", "Opacity of a card, percent", "100 is solid. Lower lets the windows behind show through the card, their lines and letters with them.", "spin", (20, 100)),
         ]),
     ]),
     kind_page("cpu"),

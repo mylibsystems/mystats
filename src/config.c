@@ -28,6 +28,7 @@ const ConfigDefault CONFIG_DEFAULTS[] = {
     {"popup", "card_width_px", "300"},
     {"popup", "chart_height_px", "60"},
     {"popup", "top_processes", "5"},
+    {"popup", "opacity_percent", "100"},
     {"cpu", "enabled", "true"},
     {"cpu", "widgets", "line_chart;mini"},
     {"gpu", "enabled", "true"},
@@ -174,6 +175,7 @@ void config_load(Config *c, const char *path)
     c->card_w = num("popup", "card_width_px", 240, 600);
     c->chart_h = num("popup", "chart_height_px", 24, 240);
     c->top_n = num("popup", "top_processes", 0, MAX_TOP);
+    c->popup_opacity = num("popup", "opacity_percent", 20, 100);
     for (int k = 0; k < K_COUNT; k++) {
         c->enabled[k] = flag(KIND_NAMES[k], "enabled");
         g_strlcpy(c->widgets[k], str(KIND_NAMES[k], "widgets"), sizeof c->widgets[k]);

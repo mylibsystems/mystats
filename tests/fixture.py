@@ -22,7 +22,7 @@ def link(root, path, target):
     os.symlink(target, full)
 
 
-def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, bluetooth_off=False, patches_off=False):
+def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, bluetooth_off=False, patches_off=False, sound_off=False, sound_muted=False):
     # what the Bluetooth service tells of the radio and its devices
     write(root, "/bluez.ini", '[hci0]\nname=fake-laptop\naddress=AA:BB:CC:00:00:01\nversion=6\npairable=true\n\n[buds]\nadapter=hci0\nname=Fake Buds\naddress=11:22:33:44:55:66\nclass=0x240418\nicon=audio-headphones\nconnected=true\npaired=true\ntrusted=true\nbattery=80\nuuids=0000110b-0000-1000-8000-00805f9b34fb;0000110e-0000-1000-8000-00805f9b34fb;0000111e-0000-1000-8000-00805f9b34fb;00001200-0000-1000-8000-00805f9b34fb\ncodec=255\nconfiguration=d70000002400\nstate=active\nvolume=100\ntrack=Song · Artist\n\n[keys]\nadapter=hci0\nname=Fake Keys\naddress=11:22:33:44:55:77\nclass=0x000540\npaired=true\nuuids=00001124-0000-1000-8000-00805f9b34fb\n\n[band]\nadapter=hci0\nname=Fake Band\naddress=11:22:33:44:55:88\nappearance=0x00C1\nlow_energy=true\nconnected=true\npaired=true\nsignal=-60\nuuids=0000180d-0000-1000-8000-00805f9b34fb;0000180f-0000-1000-8000-00805f9b34fb;6e400001-b5a3-f393-e0a9-e50e24dcca9e\n\n[boom]\nadapter=hci0\nname=Fake Boom\naddress=11:22:33:44:55:99\nclass=0x240414\nconnected=true\npaired=true\nuuids=0000110b-0000-1000-8000-00805f9b34fb\ncodec=0\nconfiguration=21150235\nstate=idle\n\n[stranger]\nadapter=hci0\nname=Somebody Else\naddress=11:22:33:44:55:AA\nclass=0x5a020c\n')
     # what the card accelerates, as the helper keeps it
@@ -193,6 +193,16 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
     write(root, "/sys/class/drm/card0/device/mem_info_vram_total", str(2048 * MB))
     write(root, "/sys/class/drm/card0/device/mem_info_vram_used", str(512 * MB))
     write(root, "/usr/share/misc/pci.ids", "# made up\n1002  Advanced Micro Devices, Inc. [AMD/ATI]\n\t1234  Thing [Radeon Fake 9000]\n8086  Intel\n")
+
+    # sound: what the sound server would answer; two outputs (the one in use is listed second), a microphone, programs
+    if not sound_off:
+        write(root, "/sound.ini", "[server]\nname=FakeWire 1.0\n\n"
+              "[output-speakers]\nname=Fake Speakers\nport=Speakers\nvolume=50\nrate=48000\nbits=16\nchannels=2\n\n"
+              "[output-buds]\nname=Fake Buds\ndefault=true\nbluetooth=true\ncodec=aptx_hd\nvolume=65\nrunning=true\n"
+              f"muted={'true' if sound_muted else 'false'}\nrate=48000\nbits=24\nchannels=2\n\n"
+              "[input-mic]\nname=Fake Microphone\ndefault=true\nport=Internal Microphone\nvolume=16\nrate=44100\nbits=16\nchannels=1\n\n"
+              "[playing-1]\napp=Fake Player\nmedia=Song · Artist\nvolume=80\n\n[playing-2]\napp=Browser\npaused=true\n\n"
+              "[recording-1]\napp=Fake Call\n")
 
     # bluetooth: one radio with two links, switched on or off
     write(root, "/sys/class/bluetooth/hci0/rfkill1/soft", "1" if bluetooth_off else "0")

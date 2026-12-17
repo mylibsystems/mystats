@@ -15,7 +15,7 @@ ARCH = $(shell uname -m)
 BUNDLE = mystats-$(VERSION)-linux-$(ARCH)
 CFLAGS ?= -Os
 FLAGS = $(CFLAGS) -Wall -Wextra -Wno-unused-parameter -Isrc -DSETTINGS_CMD='"$(PREFIX)/bin/mystats-settings"' -DGPU_CAPS_CMD='"$(PREFIX)/lib/mystats/mystats_gpu_caps.py"'
-CORE = src/collect.c src/config.c src/draw.c src/slow.c
+CORE = src/collect.c src/config.c src/draw.c src/slow.c src/sound.c
 HEADERS = $(wildcard src/*.h)
 PREVIEW ?= $(HOME)/.cache/mystats/preview
 
@@ -25,19 +25,19 @@ help: ## Show this help
 	@echo "MyStats $(VERSION): every device of the computer on the Xfce panel"; echo
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n",$$1,$$2}'
 
-setup: ## Install the dependencies (apt): the compiler, GTK 3 and the Xfce panel's build libraries, the GTK bindings
-	sudo apt-get install -y gcc make pkg-config libgtk-3-dev libxfce4panel-2.0-dev libxfce4ui-2-dev \
+setup: ## Install the dependencies (apt): the compiler, GTK 3, the Xfce panel's and the sound server's build libraries, the GTK bindings
+	sudo apt-get install -y gcc make pkg-config libgtk-3-dev libxfce4panel-2.0-dev libxfce4ui-2-dev libpulse-dev \
 		python3-gi gir1.2-gtk-3.0 shellcheck
 
 build: build/libmystats.so build/mystats ## Build the panel plugin and the mystats command (C, GTK 3)
 
 build/mystats: src/cli.c $(CORE) $(HEADERS) Makefile
 	@mkdir -p build
-	gcc $(FLAGS) -o $@ src/cli.c $(CORE) $$(pkg-config --cflags --libs pangocairo gio-2.0) -lm
+	gcc $(FLAGS) -o $@ src/cli.c $(CORE) $$(pkg-config --cflags --libs pangocairo gio-2.0 libpulse) -lm
 
 build/libmystats.so: src/plugin.c $(CORE) $(HEADERS) Makefile
 	@mkdir -p build
-	gcc $(FLAGS) -shared -fPIC -o $@ src/plugin.c $(CORE) $$(pkg-config --cflags --libs libxfce4panel-2.0 gtk+-3.0) -lm
+	gcc $(FLAGS) -shared -fPIC -o $@ src/plugin.c $(CORE) $$(pkg-config --cflags --libs libxfce4panel-2.0 gtk+-3.0 libpulse) -lm
 
 test: build/mystats ## Run the test-suite (a made-up /proc and /sys in a temp folder; never this computer's)
 	@python3 -m unittest discover -s tests -t . -q
@@ -63,7 +63,7 @@ devices: build/mystats ## List the devices found
 
 preview: build/mystats ## Paint the panel strip and every popup into PNG files [PREVIEW=folder]
 	@mkdir -p $(PREVIEW) && build/mystats --render-panel $(PREVIEW)/panel.png && \
-	for k in cpu gpu memory disk network bluetooth battery sensors; do build/mystats --render-popup $$k $(PREVIEW)/$$k.png || true; done; \
+	for k in cpu gpu memory disk network bluetooth sound battery sensors; do build/mystats --render-popup $$k $(PREVIEW)/$$k.png || true; done; \
 	echo "painted into $(PREVIEW)"
 
 release: ## Commit every change and push to main; GitHub Actions tests, bumps, builds and releases [MSG="feat: ..."]

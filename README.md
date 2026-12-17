@@ -1,7 +1,7 @@
 # MyStats
 
 Every device of the computer on the Xfce panel, live: processor, graphics, memory, disks, networks,
-Bluetooth, battery and sensors. Each device is its own small item (a number, a chart, bars, two speeds) and a
+Bluetooth, sound, battery and sensors. Each device is its own small item (a number, a chart, bars, two speeds) and a
 click opens a popup with its details. It is what [Stats](https://github.com/exelban/stats) is on
 macOS, made for Xubuntu.
 
@@ -33,7 +33,8 @@ macOS, made for Xubuntu.
   | Memory | usage chart; applications, cache, free; swap; compressed memory (zram); largest processes |
   | Disks | read and write chart and speeds, how busy, temperature, totals since start, SMART health (status, bad sectors, hours powered on, last self-test), every mounted volume with its space |
   | Networks | download and upload chart and speeds, link speed, Wi-Fi network, signal and band, IPv4, IPv6, MAC, totals; the VPN running over it; the disks mounted over the network, by server (how full each mount is) |
-  | Bluetooth | radio on or off, transfer speed with its chart and totals, the devices it knows, which are connected, their batteries |
+  | Bluetooth | radio on or off, transfer speed with its chart and totals, the devices it knows and which are connected; of each device what it is (headphones, speaker, keyboard, mouse, gamepad, watch, phone, hearing aid and many more), what it can do (A2DP, HFP, HID, LE Audio...), its battery, signal, the audio codec in use (SBC, AAC, aptX, aptX HD, LDAC, LC3...) and what it plays |
+  | Sound | the volume of the output in use, muted or not, what it plays through (speakers, headphones), its format and Bluetooth codec, the microphone and its level, the programs playing and recording now, the other outputs and inputs, the sound server |
 | Battery | level, state, time left, power draw, charge, health, cycles, voltage; batteries of mice, keyboards, phones |
   | Sensors | every temperature and fan the kernel offers, coloured by how hot |
 
@@ -90,11 +91,12 @@ whenever it changes. `mystats --defaults` prints every key with its default.
 | `general` | `autostart` (Launch at login, true; false keeps it off the panel after a login until `mystats --show` or MyStats in the applications menu starts it), `interval_s` (2), `history` (points in a chart, 60), `details` (true: a card ends with the technical details of its device), `details_every_s` (10, read only while their popup is open), `acceleration` (true: the graphics card's card tells the OpenGL and Vulkan versions and the video it decodes and encodes; its drivers are asked once through `glxinfo`, `vulkaninfo` and `vainfo`, those that are installed, and the answer is kept in `~/.cache/mystats/` until the kernel or the drivers change), `theme` (auto, dark, light), `popup` (device, kind, combined), `order` (the kinds from left to right), `font`, `byte_base` (1024, 1000) |
 | `panel` | `max_width_percent` (35), `spacing_px`, `chart_width_px`, `bar_width_px`, `label_size_percent`, `value_size_percent` |
 | `popup` | `card_width_px` (300), `chart_height_px`, `top_processes` (5) |
-| `cpu`, `gpu`, `memory`, `disk`, `network`, `bluetooth`, `battery`, `sensors` | `enabled`, `widgets` (in the order drawn: `icon`, `label`, `mini`, `line_chart`, `bar_chart`, `pie_chart`, `speed`, `battery`) |
+| `cpu`, `gpu`, `memory`, `disk`, `network`, `bluetooth`, `sound`, `battery`, `sensors` | `enabled`, `widgets` (in the order drawn: `icon`, `label`, `mini`, `line_chart`, `bar_chart`, `pie_chart`, `speed`, `battery`) |
 | `gpu` | `show_asleep` (false: a powered-down card is not shown) |
 | `disk` | `ignore` (name prefixes never shown), `mounts_every_s`, `temperature_every_s`, `smart` (true), `smart_every_s` |
 | `network` | `show_inactive` (false: no link, not shown), `show_software` (false: a VPN is not an item of its own), `ignore`, `unit` (bytes, bits), `shares` (true: the disks mounted over the network, NFS, Samba, sshfs, are listed on the network's card), `shares_every_s` (60) |
 | `bluetooth` | `show_off` (false: a radio that is switched off is not shown) |
+| `sound` | `programs` (true: the popup lists the programs playing and recording now) |
 | `battery` | `show_percent`, `every_s` |
 | `sensors` | `sensor` (the one on the panel: `cpu`, `hottest`, `average`, or a sensor's name), `every_s`, `rescan_s` |
 | `devices` | `hidden` (devices switched off for good, like `disk:sdb;network:tun0`) |
@@ -108,6 +110,7 @@ whenever it changes. `mystats --defaults` prints every key with its default.
 | Model | `src/model.h` | every device and its history; knows nothing of GTK |
 | Collector | `src/collect.c` | fills the model from `/proc` and `/sys` |
 | Slow lane | `src/slow.c` | what waits for a device or another program, in one worker thread so the panel never stalls: how full the file systems are, the drives' temperatures, SMART (from UDisks2 over D-Bus), the Bluetooth devices (from BlueZ over D-Bus) |
+| Sound | `src/sound.c` | the sound system, from PipeWire (through its PulseAudio door) or PulseAudio: asked once, then the server tells by itself when a volume, a device or a stream changes, on a thread of its own; nothing is polled. A test reads the answers from `sound.ini` under its made-up root |
 | Settings | `src/config.c` | the one list of settings and defaults; reads the ini file |
 | Drawing | `src/draw.c` | the panel strip and the popup cards, cairo and pango only |
 | Plugin | `src/plugin.c` | the Xfce panel plugin: one strip, one timer, one popup window |

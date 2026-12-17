@@ -16,9 +16,9 @@ __version__ = "0.12.0"
 
 HOMEPAGE = "https://github.com/mylibsystems/mystats"
 CLI = os.environ.get("MYSTATS_CLI") or shutil.which("mystats") or "/usr/local/bin/mystats"
-KINDS = ["cpu", "gpu", "memory", "disk", "network", "bluetooth", "sensors", "battery"]
+KINDS = ["cpu", "gpu", "memory", "disk", "network", "bluetooth", "sound", "sensors", "battery"]
 KIND_TITLES = {"cpu": "Processor", "gpu": "Graphics", "memory": "Memory", "disk": "Disks", "network": "Networks",
-               "sensors": "Sensors", "battery": "Battery", "bluetooth": "Bluetooth"}
+               "sensors": "Sensors", "battery": "Battery", "bluetooth": "Bluetooth", "sound": "Sound"}
 WIDGET_TITLES = {"icon": "Picture", "label": "Name", "mini": "Name over value", "line_chart": "Line chart",
                  "bar_chart": "Bars", "pie_chart": "Pie", "speed": "Two speeds", "battery": "Battery"}
 # the widgets each kind of device can show on the panel
@@ -31,9 +31,10 @@ WIDGETS = {
     "battery": ["icon", "label", "mini", "battery", "bar_chart", "pie_chart", "line_chart"],
     "sensors": ["icon", "label", "mini", "line_chart", "bar_chart"],
     "bluetooth": ["icon", "label", "mini"],
+    "sound": ["icon", "label", "mini", "bar_chart", "pie_chart"],
 }
 # the tabs of the Devices page
-DEVICE_TABS = [("Computer", ["cpu", "gpu", "memory"]), ("Disks", ["disk"]), ("Networks", ["network", "bluetooth"]),
+DEVICE_TABS = [("Computer", ["cpu", "gpu", "memory", "sound"]), ("Disks", ["disk"]), ("Networks", ["network", "bluetooth"]),
                ("Power and heat", ["sensors", "battery"])]
 WIDGETS_DOC = "Ticked ones are drawn, from the top of the list to the bottom. The arrows move a row."
 
@@ -123,6 +124,11 @@ PAGES = [
     kind_page("bluetooth", [
         ("When the radio is off", [
             ("bluetooth", "show_off", "Show Bluetooth while it is switched off", "Off: it leaves the panel until it is switched on again. The number on the panel is the devices connected now.", "switch", None),
+        ]),
+    ]),
+    kind_page("sound", [
+        ("In the popup", [
+            ("sound", "programs", "Show the programs playing and recording", "Each program that plays or records now, with what it plays. The number on the panel is the volume of the output in use.", "switch", None),
         ]),
     ]),
     kind_page("battery", [

@@ -306,6 +306,22 @@ static void glyph(cairo_t *cr, Kind kind, const char *variant, double x, double 
         cairo_line_to(cr, 11.2, 5.2), cairo_line_to(cr, 4.6, 10.8);
         cairo_stroke(cr);
         break;
+    case K_SOUND: /* a loudspeaker and its waves; a cross in their place while it is muted */
+        cairo_move_to(cr, 1.8, 6), cairo_line_to(cr, 4.4, 6), cairo_line_to(cr, 8, 2.8), cairo_line_to(cr, 8, 13.2);
+        cairo_line_to(cr, 4.4, 10), cairo_line_to(cr, 1.8, 10);
+        cairo_close_path(cr);
+        cairo_stroke(cr);
+        if (variant && !strcmp(variant, "muted")) {
+            cairo_move_to(cr, 10.6, 6), cairo_line_to(cr, 14.4, 10);
+            cairo_move_to(cr, 14.4, 6), cairo_line_to(cr, 10.6, 10);
+            cairo_stroke(cr);
+        } else {
+            cairo_arc(cr, 8, 8, 3.2, -G_PI * 0.3, G_PI * 0.3);
+            cairo_stroke(cr);
+            cairo_arc(cr, 8, 8, 6, -G_PI * 0.3, G_PI * 0.3);
+            cairo_stroke(cr);
+        }
+        break;
     case K_BAT:
         rounded(cr, 1.2, 4.5, 11.8, 7, 1.6);
         cairo_stroke(cr);
@@ -447,6 +463,22 @@ static void feed(const Model *m, const Config *c, Kind kind, int i, Feed *f)
         f->h1 = NULL;
         g_snprintf(f->value, sizeof f->value, m->bt[i].on ? "%d" : "off", m->bt[i].links);
         return;
+    case K_SOUND: {
+        const Sound *s = &m->sound;
+        g_strlcpy(f->label, "VOL", sizeof f->label);
+        f->templ = "100%";
+        f->h1 = NULL;
+        f->dimmed = s->muted || !s->n_out;
+        f->variant = s->muted ? "muted" : NULL;
+        if (s->n_out && s->muted)
+            g_strlcpy(f->value, "mute", sizeof f->value);
+        else if (s->n_out)
+            g_snprintf(f->value, sizeof f->value, "%d%%", s->volume);
+        f->pct = s->n_out && !s->muted ? MIN(s->volume, 100) : 0;
+        f->n_bars = 1;
+        f->bars[0] = f->pct;
+        return;
+    }
     case K_BAT:
         g_strlcpy(f->label, "BAT", sizeof f->label);
         f->pct = m->bat[i].pct;
@@ -1322,6 +1354,79 @@ static void card_bt(Card *k, const Model *m, int i)
     }
 }
 
+/* A program that plays or records: its name, and what it plays (or how loud) */
+static void c_stream(Card *k, const SndStream *t)
+{
+    char v[72];
+    if (t->paused)
+        g_strlcpy(v, "Paused", sizeof v);
+    else if (t->media[0])
+        g_strlcpy(v, t->media, sizeof v);
+    else if (t->volume >= 0)
+        g_snprintf(v, sizeof v, "%d %%%s", t->volume, t->muted ? ", muted" : "");
+    else
+        v[0] = '\0';
+    c_row(k, t->app[0] ? t->app : "A program", v, NULL, t->paused ? &k->p.dim : NULL);
+}
+
+static void c_snd_dev(Card *k, const SndDev *d, const char *level, const char *busy, const char *idle, Rgba color)
+{
+    char v[48];
+    g_snprintf(v, sizeof v, "%d %%%s", d->volume, d->muted ? ", muted" : "");
+    c_bar(k, level, v, d->muted ? 0 : d->volume / 100.0, color);
+    c_row(k, "State", d->running ? busy : idle, NULL, d->running ? &k->c->ok : NULL);
+    if (d->port[0])
+        c_row(k, "Through", d->port, NULL, NULL);
+    if (d->codec[0])
+        c_row(k, "Bluetooth codec", d->codec, NULL, NULL);
+    if (d->form[0])
+        c_row(k, "Format", d->form, NULL, NULL);
+}
+
+static void card_sound(Card *k, const Model *m)
+{
+    const Sound *s = &m->sound;
+    const Config *c = k->c;
+    const SndDev *o = s->n_out ? &s->out[0] : NULL, *in = s->n_in ? &s->in[0] : NULL;
+    char v[48];
+    c_header(k, K_SOUND, s->muted ? "muted" : NULL, "Sound", o ? o->name : in ? in->name : "", o && !s->muted ? s->volume : -1, c->accent,
+             o ? "muted" : "");
+    if (o)
+        c_snd_dev(k, o, "Volume", "Playing", "Silent", c->accent);
+    if (in) {
+        if (o) {
+            c_section(k, "MICROPHONE");
+            c_row(k, "Device", in->name, NULL, NULL);
+        }
+        c_snd_dev(k, in, "Level", "Recording", "Not in use", c->second);
+    }
+    if (c->snd_programs && s->n_play) {
+        c_section(k, "PLAYING NOW");
+        for (int i = 0; i < s->n_play; i++)
+            c_stream(k, &s->play[i]);
+    }
+    if (c->snd_programs && s->n_rec) {
+        c_section(k, "RECORDING NOW");
+        for (int i = 0; i < s->n_rec; i++)
+            c_stream(k, &s->rec[i]);
+    }
+    if (s->n_out > 1 || s->n_in > 1) {
+        c_section(k, "OTHER DEVICES");
+        for (int i = 1; i < s->n_out; i++) {
+            g_snprintf(v, sizeof v, "Output · %d %%", s->out[i].volume);
+            c_row(k, s->out[i].name, s->out[i].muted ? "Output · muted" : v, NULL, &k->p.dim);
+        }
+        for (int i = 1; i < s->n_in; i++) {
+            g_snprintf(v, sizeof v, "Input · %d %%", s->in[i].volume);
+            c_row(k, s->in[i].name, s->in[i].muted ? "Input · muted" : v, NULL, &k->p.dim);
+        }
+    }
+    if (s->server[0]) {
+        c_section(k, "DETAILS");
+        c_row(k, "Sound server", s->server, NULL, NULL);
+    }
+}
+
 static void card_sensors(Card *k, const Model *m)
 {
     const Config *c = k->c;
@@ -1407,6 +1512,7 @@ static double card(cairo_t *cr, const Model *m, const Config *c, const Pal *p, K
     case K_NET: card_net(&k, m, i); break;
     case K_BAT: card_bat(&k, m, i); break;
     case K_BT: card_bt(&k, m, i); break;
+    case K_SOUND: card_sound(&k, m); break;
     default: card_sensors(&k, m); break;
     }
     if (facts_of(m, kind, i))

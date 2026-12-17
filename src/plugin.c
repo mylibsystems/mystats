@@ -2,6 +2,7 @@
  * drawn by draw.c), one timer, and a popup that opens under the device that was clicked.
  * It runs in the panel's own wrapper process and starts with the panel. */
 #include "draw.h"
+#include "sound.h"
 #include "version.h"
 #include <gtk/gtk.h>
 #include <libxfce4panel/libxfce4panel.h>
@@ -170,6 +171,14 @@ static void slow_done(gpointer data)
 {
     App *a = data;
     if (!a->asleep && collect_merge(&a->m, &a->cfg))
+        refresh(a, FALSE);
+}
+
+/* The sound server told of a change: a volume key, a program that started to play, headphones plugged in. */
+static void sound_done(gpointer data)
+{
+    App *a = data;
+    if (!a->asleep && collect_sound(&a->m, &a->cfg))
         refresh(a, FALSE);
 }
 
@@ -360,6 +369,7 @@ static void about(XfcePanelPlugin *plugin, App *a)
 static void free_data(XfcePanelPlugin *plugin, App *a)
 {
     slow_background(NULL, NULL);
+    sound_notify(NULL, NULL);
     if (a->timer)
         g_source_remove(a->timer);
     if (a->watch)
@@ -396,6 +406,7 @@ static void construct(XfcePanelPlugin *plugin)
     xfce_panel_plugin_menu_show_about(plugin);
 
     slow_background(slow_done, a);
+    sound_notify(sound_done, a);
     load_settings(a); /* reads once and shows the strip, unless Launch at login is off */
     GFile *file = g_file_new_for_path(a->settings);
     a->watch = g_file_monitor_file(file, G_FILE_MONITOR_NONE, NULL, NULL);

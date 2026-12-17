@@ -126,6 +126,29 @@ class CollectTest(Machine):
         # the connected ones first, then by name
         self.assertEqual([k for k in dev if "." not in k], ["Fake Band", "Fake Boom", "Fake Buds", "Fake Keys"])
 
+    def test_the_sound(self):
+        # the output in use first, with its volume; the microphone; the programs playing and recording
+        self.machine()
+        d = self.dump()
+        self.assertEqual((d["sound.server"], d["sound.volume"], d["sound.muted"]), ("FakeWire 1.0", "65", "0"))
+        self.assertEqual(d["sound.output.0"], "Fake Buds|65|on|in use||48 kHz, 24-bit, stereo|aptX HD")
+        self.assertEqual(d["sound.output.1"], "Fake Speakers|50|on|idle|Speakers|48 kHz, 16-bit, stereo|")
+        self.assertEqual(d["sound.input.0"], "Fake Microphone|16|on|idle|Internal Microphone|44.1 kHz, 16-bit, mono|")
+        self.assertEqual(d["sound.playing.0"], "Fake Player|Song · Artist|80|playing")
+        self.assertEqual(d["sound.playing.1"], "Browser||-1|paused")
+        self.assertEqual(d["sound.recording.0"], "Fake Call||-1|playing")
+        self.assertIn("sound:sound\tSound (Fake Buds)\tshown\n", self.run_cli("--devices").stdout)
+
+    def test_the_sound_muted_and_a_computer_without_a_sound_server(self):
+        self.machine(first={"sound_muted": True})
+        d = self.dump()
+        self.assertEqual((d["sound.muted"], d["sound.output.0"].split("|")[2]), ("1", "muted"))
+        self.tmp.cleanup()
+        self.setUp()
+        self.machine(first={"sound_off": True})
+        self.assertFalse([k for k in self.dump() if k.startswith("sound.")])
+        self.assertNotIn("sound:", self.run_cli("--devices").stdout)       # no sound server, no widget
+
     def test_what_the_graphics_card_accelerates(self):
         # the answer its drivers gave once is kept in a file; the card shows the rows as they are
         self.machine()
@@ -373,7 +396,7 @@ class SettingsTest(Machine):
         self.machine()
         self.set(cpu={"enabled": "false"}, memory={"enabled": "false"}, gpu={"enabled": "false"}, disk={"enabled": "false"},
                  network={"enabled": "false"}, battery={"enabled": "false"}, sensors={"enabled": "false"},
-                 bluetooth={"enabled": "false"})
+                 bluetooth={"enabled": "false"}, sound={"enabled": "false"})
         self.assertEqual(self.run_cli("--devices").stdout, "")
         png = os.path.join(self.tmp.name, "none.png")
         self.assertEqual(self.run_cli("--render-panel", png, check=False).returncode, 1)
@@ -399,10 +422,16 @@ class PictureTest(Machine):
         width, height = self.size("--render-panel")
         self.assertEqual(height, 24 + 8)
         self.assertGreater(width, 200)
-        for kind in ("cpu", "gpu", "memory", "disk", "network", "bluetooth", "battery", "sensors", "all"):
+        for kind in ("cpu", "gpu", "memory", "disk", "network", "bluetooth", "sound", "battery", "sensors", "all"):
             w, h = self.size("--render-popup", kind)
             self.assertGreaterEqual(w, 300, kind)
             self.assertGreater(h, 100, kind)
+
+    def test_the_sound_card_lists_the_programs_unless_switched_off(self):
+        self.machine()
+        _, with_programs = self.size("--render-popup", "sound")
+        self.set(sound={"programs": "false"})
+        self.assertLess(self.size("--render-popup", "sound")[1], with_programs)
 
     def test_the_strip_draws_itself_tighter_to_fit(self):
         self.machine()
@@ -481,7 +510,7 @@ class SettingsWindowTest(unittest.TestCase):
 
     def test_the_pages(self):
         self.assertEqual(len(set(ui.PAGE_NAMES)), len(ui.PAGE_NAMES))
-        for name in ("general", "panel", "popup", "cpu", "gpu", "memory", "disk", "network", "bluetooth", "battery", "sensors", "devices", "about"):
+        for name in ("general", "panel", "popup", "cpu", "gpu", "memory", "disk", "network", "bluetooth", "sound", "battery", "sensors", "devices", "about"):
             self.assertIn(name, ui.PAGE_NAMES)
 
     def test_one_version_everywhere(self):

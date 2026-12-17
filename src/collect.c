@@ -5,6 +5,7 @@
  * and merged when the answer is in. */
 #define _GNU_SOURCE
 #include "collect.h"
+#include "sound.h"
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -1958,6 +1959,30 @@ static void tech_bt(Bt *b)
     }
 }
 
+/* The sound: nothing is read here, the sound server tells by itself (sound.c). A test's machine answers
+ * from a file. */
+gboolean collect_sound(Model *m, const Config *c)
+{
+    static Sound s;
+    memset(&s, 0, sizeof s);
+    if (c->enabled[K_SOUND]) {
+        if (root[0]) {
+            char file[300];
+            g_snprintf(file, sizeof file, "%s/sound.ini", root);
+            sound_from_file(file, &s);
+        } else {
+            sound_start();
+            if (!sound_read(&s))
+                return FALSE;
+        }
+    }
+    if (!memcmp(&s, &m->sound, sizeof s))
+        return FALSE;
+    m->sound = s;
+    m->rev++;
+    return TRUE;
+}
+
 void collect(Model *m, const Config *c, CollectMode mode, unsigned focus)
 {
     gint64 now = g_get_monotonic_time();
@@ -2014,6 +2039,7 @@ void collect(Model *m, const Config *c, CollectMode mode, unsigned focus)
     if (OPEN(K_BAT) || due(&m->t_bat, c->battery_every_s, now))
         collect_batteries(m, rates);
     collect_bt(m, dt, rates, OPEN(K_BT));
+    collect_sound(m, c);
     /* the hardware rows of the disks, the networks and the radios: as for the processor, only while their card is open */
     if (!OPEN(K_DISK) || !c->details)
         m->t_tech_disk = 0;
@@ -2054,6 +2080,7 @@ int model_count(const Model *m, Kind kind)
     case K_NET: return m->n_net;
     case K_BAT: return m->n_bat;
     case K_BT: return m->n_bt;
+    case K_SOUND: return m->sound.present && (m->sound.n_out || m->sound.n_in) ? 1 : 0;
     case K_SENS: return m->n_sens > 0 || m->main_temp > 0 ? 1 : 0;
     default: return 1;
     }
@@ -2092,6 +2119,25 @@ gboolean model_visible(const Model *m, const Config *c, Kind kind, int i)
     if (kind == K_NET && m->net[i].software && !c->net_show_software)
         return FALSE;
     return kind != K_NET || m->net[i].up || c->net_show_inactive;
+}
+
+static void dump_sound(const Sound *s, GString *o)
+{
+    if (!s->present)
+        return;
+    g_string_append_printf(o, "sound.server=%s\nsound.volume=%d\nsound.muted=%d\n", s->server, s->volume, s->muted);
+    for (int side = 0; side < 2; side++)
+        for (int i = 0, n = side ? s->n_in : s->n_out; i < n; i++) {
+            const SndDev *d = side ? &s->in[i] : &s->out[i];
+            g_string_append_printf(o, "sound.%s.%d=%s|%d|%s|%s|%s|%s|%s\n", side ? "input" : "output", i, d->name, d->volume,
+                                   d->muted ? "muted" : "on", d->running ? "in use" : "idle", d->port, d->form, d->codec);
+        }
+    for (int side = 0; side < 2; side++)
+        for (int i = 0, n = side ? s->n_rec : s->n_play; i < n; i++) {
+            const SndStream *t = side ? &s->rec[i] : &s->play[i];
+            g_string_append_printf(o, "sound.%s.%d=%s|%s|%d|%s\n", side ? "recording" : "playing", i, t->app, t->media, t->volume,
+                                   t->paused ? "paused" : "playing");
+        }
 }
 
 /* One `name=value` per line: what the tests read and what `mystats --dump` prints. */
@@ -2154,6 +2200,7 @@ void model_dump(const Model *m, const Config *c, GString *o)
     TECH_OF("disk", m->disk, m->n_disk);
     TECH_OF("network", m->net, m->n_net);
     TECH_OF("bluetooth", m->bt, m->n_bt);
+    dump_sound(&m->sound, o);
 #undef TECH_OF
     for (int j = 0; j < m->n_gpu; j++)
         for (int i = 0; i < m->gpu[j].tech.n; i++)

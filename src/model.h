@@ -17,9 +17,11 @@
 #define MAX_SHARES 8
 #define MAX_BT 2
 #define MAX_BTDEV 12
+#define MAX_SND_DEV 6
+#define MAX_SND_STREAM 8
 
-typedef enum { K_CPU, K_GPU, K_MEM, K_DISK, K_NET, K_BAT, K_SENS, K_BT, K_COUNT } Kind;
-extern const char *const KIND_NAMES[K_COUNT]; /* cpu gpu memory disk network battery sensors bluetooth */
+typedef enum { K_CPU, K_GPU, K_MEM, K_DISK, K_NET, K_BAT, K_SENS, K_BT, K_SOUND, K_COUNT } Kind;
+extern const char *const KIND_NAMES[K_COUNT]; /* cpu gpu memory disk network battery sensors bluetooth sound */
 
 /* A ring of the newest HIST_MAX samples. */
 typedef struct {
@@ -186,6 +188,32 @@ typedef struct {
     gboolean known, ok; /* known: its server was asked; ok: and answered */
 } Share;
 
+/* An output (speakers, headphones) or an input (a microphone) of the sound system. */
+typedef struct {
+    char name[72], port[40], form[40], codec[24]; /* form: 48 kHz, 16-bit, stereo; codec: of a Bluetooth one */
+    int volume; /* percent */
+    gboolean muted, is_default, running, bluetooth;
+} SndDev;
+
+/* A program that plays or records now. */
+typedef struct {
+    char app[40], media[64];
+    int volume; /* percent, < 0 = not told */
+    gboolean muted, paused;
+} SndStream;
+
+/* The sound system, as its server (PipeWire, PulseAudio) tells it. The device in use is the first of its list. */
+typedef struct {
+    gboolean present; /* a sound server answers */
+    char server[48];
+    int volume; /* of the output in use */
+    gboolean muted;
+    SndDev out[MAX_SND_DEV], in[MAX_SND_DEV];
+    int n_out, n_in;
+    SndStream play[MAX_SND_STREAM], rec[MAX_SND_STREAM];
+    int n_play, n_rec;
+} Sound;
+
 typedef struct {
     int pid;
     char name[32];
@@ -209,6 +237,7 @@ typedef struct {
     gboolean has_ac, ac_online;
     Bt bt[MAX_BT];
     int n_bt;
+    Sound sound;
     Share share[MAX_SHARES];
     int n_share;
     Sensor sens[MAX_SENSORS];

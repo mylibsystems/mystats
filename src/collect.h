@@ -15,6 +15,8 @@ typedef enum {
 void collect(Model *m, const Config *c, CollectMode mode, unsigned focus);
 /* Takes in what the slow lane has answered since; TRUE when the model changed by it. */
 gboolean collect_merge(Model *m, const Config *c);
+/* Takes in what the sound server has told since; TRUE when the model changed by it. */
+gboolean collect_sound(Model *m, const Config *c);
 
 /* slow.c: the questions that wait for a device or another program, run off the painting thread. */
 #define SLOW_PATHS 48

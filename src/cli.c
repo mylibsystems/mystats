@@ -1,11 +1,14 @@
 /* mystats: the command beside the panel plugin. It prints what the plugin would measure and
  * paints what it would show into PNG files: for a look without the panel, and for the tests. */
 #include "draw.h"
+#include "sound.h"
 #include "version.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#define SOUND_WAIT_MS 1500
 
 static const char *HELP =
     "mystats " MYSTATS_VERSION ": the measurements and pictures of the MyStats panel plugin\n\n"
@@ -14,7 +17,7 @@ static const char *HELP =
     "  mystats --defaults                 every setting with its default, as a settings file\n"
     "  mystats --render-panel FILE.png    the panel strip\n"
     "  mystats --render-popup KIND FILE.png   the popup of cpu, gpu, memory, disk, network, bluetooth,\n"
-    "                                     battery, sensors or all\n"
+    "                                     sound, battery, sensors or all\n"
     "  mystats --show                     show MyStats on the panel for this login (when Launch at login is off)\n"
     "  mystats --version\n\n"
     "options: --settings FILE (default ~/.config/mystats/settings.ini), --height PX (24), --max-width PX (0 = any),\n"
@@ -42,6 +45,9 @@ static void devices(const Model *m, const Config *c)
             } else if (k == K_BT) {
                 g_snprintf(text, sizeof text, "%s%s%s%s", m->bt[i].model[0] ? m->bt[i].model : "Bluetooth", m->bt[i].model[0] ? " (" : " ",
                            id, m->bt[i].model[0] ? (m->bt[i].on ? ")" : ", off)") : (m->bt[i].on ? "" : " (off)"));
+                name = text;
+            } else if (k == K_SOUND) {
+                g_snprintf(text, sizeof text, "Sound (%s)", m->sound.n_out ? m->sound.out[0].name : m->sound.n_in ? m->sound.in[0].name : "");
                 name = text;
             } else if (k == K_CPU) {
                 name = m->cpu.model;
@@ -136,6 +142,10 @@ int main(int argc, char **argv)
         theme = c.theme;
     collect_set_root(root);
     collect_set_dt(dt);
+    if ((!root || !root[0]) && c.enabled[K_SOUND]) { /* the sound server answers on its own thread: give it a moment */
+        sound_start();
+        sound_wait(SOUND_WAIT_MS);
+    }
     for (int s = 0; s < MAX(samples, 1); s++) {
         if (s) {
             if (wait_ms > 0)

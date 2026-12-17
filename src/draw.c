@@ -1195,18 +1195,58 @@ static void card_bat(Card *k, const Model *m, int i)
         g_snprintf(v, sizeof v, "%.1f / %.1f Wh", b->wh_now, b->wh_full);
         c_row(k, "Charge", v, NULL, NULL);
     }
-    if (b->health >= 0) {
-        g_snprintf(v, sizeof v, "%.0f %%", b->health);
-        c_row(k, "Health", v, NULL, NULL);
+    if (b->level[0] && strcmp(b->level, "Normal"))
+        c_row(k, "Level", b->level, NULL, !strcmp(b->level, "Critical") || !strcmp(b->level, "Low") ? &c->crit : NULL);
+    /* what the battery holds today against what it held new */
+    if (b->wh_full > 0 || b->health >= 0) {
+        c_section(k, "CAPACITY");
+        if (b->wh_full > 0) {
+            if (b->mah_full > 0)
+                g_snprintf(v, sizeof v, "%.1f Wh  (%.0f mAh)", b->wh_full, b->mah_full);
+            else
+                g_snprintf(v, sizeof v, "%.1f Wh", b->wh_full);
+            c_row(k, "Holds now", v, NULL, NULL);
+        }
+        if (b->wh_design > 0) {
+            if (b->mah_design > 0)
+                g_snprintf(v, sizeof v, "%.1f Wh  (%.0f mAh)", b->wh_design, b->mah_design);
+            else
+                g_snprintf(v, sizeof v, "%.1f Wh", b->wh_design);
+            c_row(k, "Held when new", v, NULL, NULL);
+        }
+        if (b->health >= 0) {
+            g_snprintf(v, sizeof v, "%.0f %%", b->health);
+            c_row(k, "Health", v, NULL, b->health < 50 ? &c->crit : NULL);
+        }
+        if (b->wh_design > b->wh_full && b->wh_full > 0) {
+            g_snprintf(v, sizeof v, "%.1f Wh", b->wh_design - b->wh_full);
+            c_row(k, "Lost to wear", v, NULL, NULL);
+        }
+        if (b->cycles > 0)
+            g_snprintf(v, sizeof v, "%d", b->cycles);
+        else
+            g_strlcpy(v, "not counted by the battery", sizeof v);
+        c_row(k, "Charge cycles", v, NULL, b->cycles > 0 ? NULL : &k->p.dim);
     }
-    if (b->cycles > 0) {
-        g_snprintf(v, sizeof v, "%d", b->cycles);
-        c_row(k, "Charge cycles", v, NULL, NULL);
-    }
+    c_section(k, "DETAILS");
     if (b->volts > 0) {
-        g_snprintf(v, sizeof v, "%.2f V", b->volts);
+        if (b->volts_design > 0)
+            g_snprintf(v, sizeof v, "%.2f V  (rated %.1f V)", b->volts, b->volts_design);
+        else
+            g_snprintf(v, sizeof v, "%.2f V", b->volts);
         c_row(k, "Voltage", v, NULL, NULL);
     }
+    if (b->amps > 0.005) {
+        g_snprintf(v, sizeof v, "%.2f A", b->amps);
+        c_row(k, "Current", v, NULL, NULL);
+    }
+    if (b->tech[0])
+        c_row(k, "Chemistry", b->tech, NULL, NULL);
+    if (b->model[0])
+        c_row(k, "Model", b->model, NULL, NULL);
+    if (b->serial[0])
+        c_row(k, "Serial", b->serial, NULL, NULL);
+    c_row(k, "Device", b->id, NULL, NULL);
     if (i == 0 && m->n_periph) {
         c_section(k, "DEVICES");
         for (int j = 0; j < m->n_periph; j++) {

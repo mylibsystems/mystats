@@ -236,6 +236,9 @@ class CollectTest(Machine):
         self.assertEqual((d["battery.BAT0.pct"], d["battery.BAT0.status"]), ("50", "Discharging"))
         self.assertEqual((d["battery.BAT0.watts"], d["battery.BAT0.hours"]), ("10.00", "2.00"))  # 20 Wh at 10 W
         self.assertEqual((d["battery.BAT0.health"], d["battery.BAT0.wh_full"]), ("80.0", "40.00"))
+        # what it holds now and held new, also in mAh (worked out at the rated 10 V), and what it tells of itself
+        self.assertEqual((d["battery.BAT0.wh_design"], d["battery.BAT0.mah_full"], d["battery.BAT0.mah_design"]), ("50.00", "4000", "5000"))
+        self.assertEqual((d["battery.BAT0.cycles"], d["battery.BAT0.tech"], d["battery.BAT0.serial"]), ("120", "Li-ion", "00042 2024/01/02"))
         self.assertEqual(d["battery.ac"], "0")
         self.assertEqual(d["battery.device0"], "Mouser M1 20")
 

@@ -110,7 +110,9 @@ typedef struct {
     char id[24], status[20], model[48];
     gboolean seen;
     double pct, watts, volts, health, hours, wh_now, wh_full, wh_design; /* hours < 0 = unknown */
-    int cycles;
+    double volts_design, amps, mah_now, mah_full, mah_design;            /* 0 = not told */
+    int cycles;                                                          /* 0 = the battery does not count them */
+    char tech[16], level[16], serial[40];
     Hist h_pct;
 } Bat;
 

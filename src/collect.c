@@ -1144,6 +1144,21 @@ static void collect_batteries(Model *m, gboolean rates)
         b->pct = pct >= 0 ? pct : full > 0 ? 100 * now / full : 0;
         b->health = design > 0 && full > 0 ? MIN(100 * full / design, 100) : -1;
         b->cycles = (int)uevent_num("CYCLE_COUNT");
+        /* the same in ampere-hours, as the label on the battery has it: told, or worked out from the energy */
+        double told = uevent_num("CHARGE_FULL") >= 0 ? 1e-3 : 0, per_wh = nominal > 0 ? 1000 / nominal : 0;
+        b->mah_now = told ? uevent_num("CHARGE_NOW") * told : b->wh_now * per_wh;
+        b->mah_full = told ? uevent_num("CHARGE_FULL") * told : b->wh_full * per_wh;
+        b->mah_design = told ? uevent_num("CHARGE_FULL_DESIGN") * told : b->wh_design * per_wh;
+        b->mah_now = MAX(b->mah_now, 0), b->mah_full = MAX(b->mah_full, 0), b->mah_design = MAX(b->mah_design, 0);
+        b->volts_design = MAX(uevent_num("VOLTAGE_MIN_DESIGN") / 1e6, 0);
+        b->amps = uevent_num("CURRENT_NOW") >= 0 ? uevent_num("CURRENT_NOW") / 1e6 : volt > 0 ? b->watts / volt : 0;
+        v = uevent("TECHNOLOGY");
+        g_strlcpy(b->tech, v && strcmp(v, "Unknown") ? v : "", sizeof b->tech);
+        v = uevent("CAPACITY_LEVEL");
+        g_strlcpy(b->level, v && strcmp(v, "Unknown") ? v : "", sizeof b->level);
+        v = uevent("SERIAL_NUMBER");
+        g_strlcpy(b->serial, v ? v : "", sizeof b->serial);
+        g_strstrip(b->serial);
         b->hours = -1;
         if (b->watts > 0.05 && !strcmp(b->status, "Discharging"))
             b->hours = b->wh_now / b->watts;
@@ -1543,8 +1558,11 @@ void model_dump(const Model *m, const Config *c, GString *o)
     for (int i = 0; i < m->n_bat; i++) {
         const Bat *b = &m->bat[i];
         g_string_append_printf(o, "battery.%s.pct=%.0f\nbattery.%s.status=%s\nbattery.%s.watts=%.2f\nbattery.%s.health=%.1f\n"
-                               "battery.%s.hours=%.2f\nbattery.%s.wh_full=%.2f\n",
-                               b->id, b->pct, b->id, b->status, b->id, b->watts, b->id, b->health, b->id, b->hours, b->id, b->wh_full);
+                               "battery.%s.hours=%.2f\nbattery.%s.wh_full=%.2f\nbattery.%s.wh_design=%.2f\nbattery.%s.mah_full=%.0f\n"
+                               "battery.%s.mah_design=%.0f\nbattery.%s.cycles=%d\nbattery.%s.tech=%s\nbattery.%s.serial=%s\n",
+                               b->id, b->pct, b->id, b->status, b->id, b->watts, b->id, b->health, b->id, b->hours, b->id, b->wh_full,
+                               b->id, b->wh_design, b->id, b->mah_full, b->id, b->mah_design, b->id, b->cycles, b->id, b->tech,
+                               b->id, b->serial);
     }
     g_string_append_printf(o, "battery.ac=%d\n", m->has_ac ? m->ac_online : -1);
     for (int i = 0; i < m->n_periph; i++)

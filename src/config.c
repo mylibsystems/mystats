@@ -16,6 +16,8 @@ const ConfigDefault CONFIG_DEFAULTS[] = {
     {"general", "order", "cpu;gpu;memory;disk;network;bluetooth;sensors;battery"},
     {"general", "font", ""},
     {"general", "byte_base", "1024"},
+    {"general", "details", "true"},
+    {"general", "details_every_s", "10"},
     {"panel", "max_width_percent", "35"},
     {"panel", "spacing_px", "10"},
     {"panel", "chart_width_px", "34"},
@@ -134,6 +136,8 @@ void config_load(Config *c, const char *path)
         file = NULL;
     }
     c->autostart = flag("general", "autostart");
+    c->details = flag("general", "details");
+    c->details_every_s = num("general", "details_every_s", 2, 3600);
     c->interval_s = num("general", "interval_s", 1, 60);
     c->history = num("general", "history", 10, HIST_MAX);
     c->byte_base = num("general", "byte_base", 1000, 1024) == 1000 ? 1000 : 1024;

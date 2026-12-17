@@ -66,6 +66,44 @@ class CollectTest(Machine):
         self.assertEqual(d["cpu.load"], "1.50 1.00 0.50")
         self.assertEqual(d["cpu.temp"], "61.0")
 
+    def test_the_technical_details_of_the_processor_the_memory_and_the_graphics(self):
+        self.machine()
+        d = self.dump()
+        self.assertEqual(d["cpu.tech.PROCESSOR.Cores"], "1 cores, 2 threads")
+        self.assertEqual(d["cpu.tech.PROCESSOR.Speed range"], "0.80 – 3.00 GHz")
+        self.assertEqual((d["cpu.tech.PROCESSOR.Turbo boost"], d["cpu.tech.PROCESSOR.Two threads a core"]), ("On", "On"))
+        self.assertEqual(d["cpu.tech.PROCESSOR.Caches"], "L1 32K · L2 256K · L3 8M")
+        self.assertEqual((d["cpu.tech.PROCESSOR.Virtual machines"], d["cpu.tech.PROCESSOR.Instructions"]), ("VT-x", "AVX, SSE4.2, AES"))
+        self.assertEqual((d["cpu.tech.PROCESSOR.Family"], d["cpu.tech.PROCESSOR.Microcode"]), ("6 · model 58 · stepping 9", "0x21"))
+        # a weakness the processor has not is counted, not listed; one without a patch reads open, with the kernel's reason
+        self.assertEqual(d["cpu.tech.SECURITY PATCHES.Patching"], "On")
+        self.assertEqual(d["cpu.tech.SECURITY PATCHES.In all"], "2 patched, 1 open, 1 not affected")
+        self.assertEqual((d["cpu.tech.SECURITY PATCHES.Meltdown"], d["cpu.tech.SECURITY PATCHES.iTLB multihit"]), ("Patched", "Patched"))
+        self.assertEqual(d["cpu.tech.SECURITY PATCHES.SRBDS"], "Open: No microcode")
+        self.assertNotIn("cpu.tech.SECURITY PATCHES.Retbleed", d)
+        # the modules: an empty slot is counted, not listed
+        self.assertEqual(d["memory.tech.MODULES.Slots"], "1 of 2 used, up to 16 GB")
+        self.assertEqual(d["memory.tech.MODULES.Slot A"], "8 GB DDR3-1600 SODIMM")
+        self.assertEqual(d["memory.tech.MODULES.   made by"], "Fakesung FK-8G")
+        self.assertNotIn("memory.tech.MODULES.Slot B", d)
+        self.assertEqual((d["memory.tech.SYSTEM.Swap swap.img"], d["memory.tech.SYSTEM.Swappiness"]), ("488 MB / 1.9 GB", "60"))
+        self.assertEqual((d["gpu.card0.tech.HARDWARE.Role"], d["gpu.card0.tech.HARDWARE.Power state"]), ("Main card", "D0, running"))
+        self.assertEqual(d["gpu.card0.tech.HARDWARE.PCIe link"], "5.0 GT/s ×16")
+        self.assertEqual(d["gpu.card0.tech.DISPLAYS.LVDS-1"], "1366x768")
+        self.assertNotIn("gpu.card0.tech.DISPLAYS.HDMI-A-1", d)
+        self.tmp.cleanup()
+        self.setUp()
+        self.machine(first={"patches_off": True}, second={"patches_off": True})
+        self.assertEqual(self.dump()["cpu.tech.SECURITY PATCHES.Patching"], "Switched off at start")
+        self.tmp.cleanup()
+        self.setUp()
+        # a card that sleeps is not asked for its link or its displays; the switch takes the details away
+        self.machine(first={"gpu_asleep": True}, second={"gpu_asleep": True})
+        d = self.dump()
+        self.assertEqual(d["gpu.card0.tech.HARDWARE.Power state"], "D3cold, powered down")
+        self.assertNotIn("gpu.card0.tech.HARDWARE.PCIe link", d)
+        self.assertNotIn("gpu.card0.tech.DISPLAYS.LVDS-1", d)
+
     def test_the_memory(self):
         self.machine()
         d = self.dump()
@@ -333,10 +371,10 @@ class PictureTest(Machine):
 
     def test_the_cards_of_one_kind_flow_side_by_side_and_wrap(self):
         self.machine()
-        one, _ = self.size("--render-popup", "cpu")
+        one, _ = self.size("--render-popup", "sensors")  # one card (the processor has its details card beside it)
         two, _ = self.size("--render-popup", "disk")  # two disks: taller than the screen allows in one column
         self.set(popup={"card_width_px": "400"})
-        wide, _ = self.size("--render-popup", "cpu")
+        wide, _ = self.size("--render-popup", "sensors")
         self.assertEqual(wide - one, 100)
         self.assertGreaterEqual(two, one)
 

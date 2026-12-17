@@ -14,6 +14,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -1423,6 +1424,352 @@ static void post(const Model *m)
     }
 }
 
+/* ------------------------------------------------------------------ technical details */
+
+static void fact(Facts *t, const char *section, const char *label, int tone, const char *fmt, ...) G_GNUC_PRINTF(5, 6);
+
+static void fact(Facts *t, const char *section, const char *label, int tone, const char *fmt, ...)
+{
+    if (t->n >= MAX_FACTS)
+        return;
+    Fact *f = &t->f[t->n++];
+    va_list ap;
+    g_strlcpy(f->section, section, sizeof f->section);
+    g_strlcpy(f->label, label, sizeof f->label);
+    va_start(ap, fmt);
+    g_vsnprintf(f->value, sizeof f->value, fmt, ap);
+    va_end(ap);
+    f->tone = (signed char)tone;
+}
+
+static void size_text(char *out, gsize n, double v, int base)
+{
+    static const char *const unit[] = {"B", "KB", "MB", "GB", "TB"};
+    int i = 0;
+    while (v >= base && i < 4) {
+        v /= base;
+        i++;
+    }
+    g_snprintf(out, n, v >= 100 || v == floor(v) ? "%.0f %s" : "%.1f %s", v, unit[i]);
+}
+
+/* The value of "key<tab>: value" in the first block of /proc/cpuinfo. */
+static gboolean info_line(const char *text, const char *key, char *out, gsize n)
+{
+    gsize len = strlen(key);
+    out[0] = '\0';
+    for (const char *l = text; l && *l && *l != '\n'; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+        if (strncmp(l, key, len) || (l[len] != '\t' && l[len] != ':'))
+            continue;
+        const char *v = strchr(l, ':'), *end = strchr(l, '\n');
+        if (!v || (end && v > end))
+            return FALSE;
+        for (v++; *v == ' '; v++)
+            ;
+        gsize k = end ? (gsize)(end - v) : strlen(v);
+        g_strlcpy(out, v, MIN(n, k + 1));
+        return out[0] != '\0';
+    }
+    return FALSE;
+}
+
+static gboolean has_flag(const char *flags, const char *name)
+{
+    gsize len = strlen(name);
+    for (const char *p = flags; (p = strstr(p, name)); p += len)
+        if ((p == flags || p[-1] == ' ') && (p[len] == ' ' || !p[len]))
+            return TRUE;
+    return FALSE;
+}
+
+static int by_name(const void *a, const void *b)
+{
+    return strcmp(a, b);
+}
+
+/* The weaknesses of processors the kernel knows, as people call them. */
+static const char *weakness(const char *file, char *out, gsize n)
+{
+    static const char *const known[][2] = {
+        {"spectre_v1", "Spectre v1"}, {"spectre_v2", "Spectre v2"}, {"meltdown", "Meltdown"}, {"mds", "MDS"}, {"l1tf", "L1TF"},
+        {"spec_store_bypass", "Spec. store bypass"}, {"srbds", "SRBDS"}, {"itlb_multihit", "iTLB multihit"},
+        {"retbleed", "Retbleed"}, {"tsx_async_abort", "TSX async abort"}, {"mmio_stale_data", "MMIO stale data"},
+        {"vmscape", "VMScape"}, {"gather_data_sampling", "Downfall (GDS)"}, {"spec_rstack_overflow", "Inception (SRSO)"},
+        {"reg_file_data_sampling", "RFDS"}, {"indirect_target_selection", "ITS"}, {"tsa", "TSA"}};
+    for (gsize i = 0; i < G_N_ELEMENTS(known); i++)
+        if (!strcmp(file, known[i][0]))
+            return known[i][1];
+    g_strlcpy(out, file, n);
+    g_strdelimit(out, "_", ' ');
+    return out;
+}
+
+static void tech_cpu(Model *m)
+{
+    static char text[16384], flags[4200];
+    Facts *t = &m->cpu.tech;
+    const char *S = "PROCESSOR";
+    char a[96] = "", b[64] = "";
+    t->n = 0;
+    text[0] = '\0';
+    if (slurp(P("/proc/cpuinfo")) > 0)
+        g_strlcpy(text, buf, sizeof text);
+    info_line(text, "flags", flags, sizeof flags);
+    int cores = info_line(text, "cpu cores", a, sizeof a) ? atoi(a) : 0;
+    if (cores > 0)
+        fact(t, S, "Cores", 0, "%d cores, %d threads", cores, m->cpu.cores);
+    double lo = rd_num(P("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_min_freq"), 0) / 1e6,
+           hi = rd_num(P("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"), 0) / 1e6;
+    if (hi > 0)
+        fact(t, S, "Speed range", 0, "%.2f – %.2f GHz", lo, hi);
+    double no_turbo = rd_num(P("/sys/devices/system/cpu/intel_pstate/no_turbo"), -1),
+           boost = rd_num(P("/sys/devices/system/cpu/cpufreq/boost"), -1);
+    if (no_turbo >= 0 || boost >= 0)
+        fact(t, S, "Turbo boost", 0, "%s", (no_turbo >= 0 ? no_turbo == 0 : boost > 0) ? "On" : "Off");
+    a[0] = b[0] = '\0';
+    rd_str(P("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"), a, sizeof a);
+    rd_str(P("/sys/devices/system/cpu/cpu0/cpufreq/scaling_driver"), b, sizeof b);
+    if (a[0])
+        fact(t, S, "Speed control", 0, "%s%s%s%s", a, b[0] ? " (" : "", b, b[0] ? ")" : "");
+    a[0] = '\0';
+    if (rd_str(P("/sys/devices/system/cpu/smt/control"), a, sizeof a) && strncmp(a, "not", 3))
+        fact(t, S, "Two threads a core", 0, "%s", rd_num(P("/sys/devices/system/cpu/smt/active"), 0) > 0 ? "On" : "Off");
+    GString *line = g_string_new(NULL);
+    for (int i = 0; i < 6; i++) {
+        char type[24] = "", size[16] = "";
+        if (!rd_str(P("/sys/devices/system/cpu/cpu0/cache/index%d/size", i), size, sizeof size) || !size[0])
+            continue;
+        rd_str(P("/sys/devices/system/cpu/cpu0/cache/index%d/type", i), type, sizeof type);
+        if (!strcmp(type, "Instruction"))
+            continue;
+        int kb = atoi(size), lvl = (int)rd_num(P("/sys/devices/system/cpu/cpu0/cache/index%d/level", i), 0);
+        if (g_str_has_suffix(size, "K") && kb >= 1024 && kb % 1024 == 0)
+            g_snprintf(size, sizeof size, "%dM", kb / 1024);
+        g_string_append_printf(line, "%sL%d %s", line->len ? " · " : "", lvl, size);
+    }
+    if (line->len)
+        fact(t, S, "Caches", 0, "%s", line->str);
+    g_string_truncate(line, 0);
+    if (has_flag(flags, "vmx") || has_flag(flags, "svm"))
+        fact(t, S, "Virtual machines", 0, "%s", has_flag(flags, "vmx") ? "VT-x" : "AMD-V");
+    static const char *const sets[][2] = {{"avx512f", "AVX-512"}, {"avx2", "AVX2"}, {"avx", "AVX"}, {"fma", "FMA"},
+                                          {"sse4_2", "SSE4.2"}, {"aes", "AES"}, {"sha_ni", "SHA"}};
+    for (gsize i = 0; i < G_N_ELEMENTS(sets); i++)
+        if (has_flag(flags, sets[i][0]))
+            g_string_append_printf(line, "%s%s", line->len ? ", " : "", sets[i][1]);
+    if (line->len)
+        fact(t, S, "Instructions", 0, "%s", line->str);
+    g_string_free(line, TRUE);
+    char family[16], model[16], step[16];
+    if (info_line(text, "cpu family", family, sizeof family) && info_line(text, "model", model, sizeof model)) {
+        info_line(text, "stepping", step, sizeof step);
+        fact(t, S, "Family", 0, "%s · model %s · stepping %s", family, model, step[0] ? step : "?");
+    }
+    if (info_line(text, "microcode", a, sizeof a))
+        fact(t, S, "Microcode", 0, "%s", a);
+    int real = 0, virt = 0;
+    if (info_line(text, "address sizes", a, sizeof a) && sscanf(a, "%d bits physical, %d bits virtual", &real, &virt) == 2)
+        fact(t, S, "Address bits", 0, "%d physical, %d virtual", real, virt);
+
+    /* the weaknesses of the processor and whether the kernel guards against each */
+    S = "SECURITY PATCHES";
+    static char names[40][40];
+    int n = 0, patched = 0, open = 0, clean = 0;
+    DIR *dir = opendir(P("/sys/devices/system/cpu/vulnerabilities"));
+    struct dirent *e;
+    while (dir && (e = readdir(dir)))
+        if (e->d_name[0] != '.' && n < 40)
+            g_strlcpy(names[n++], e->d_name, sizeof names[0]);
+    if (dir)
+        closedir(dir);
+    if (!n)
+        return;
+    qsort(names, (size_t)n, sizeof names[0], by_name);
+    gboolean off = slurp(P("/proc/cmdline")) > 0 && strstr(buf, "mitigations=off");
+    int head = t->n;
+    fact(t, S, "Patching", off ? -1 : 1, "%s", off ? "Switched off at start" : "On");
+    fact(t, S, "In all", 0, " ");
+    for (int i = 0; i < n; i++) {
+        char v[160] = "", nice[40];
+        if (!rd_str(P("/sys/devices/system/cpu/vulnerabilities/%s", names[i]), v, sizeof v) || !v[0])
+            continue;
+        if (!strncmp(v, "Not affected", 12)) {
+            clean++;
+        } else if (!strncmp(v, "Vulnerable", 10)) {
+            const char *why = v + 10;
+            while (*why == ':' || *why == ';' || *why == ' ' || *why == ',')
+                why++;
+            open++;
+            fact(t, S, weakness(names[i], nice, sizeof nice), -1, "%s%s", *why ? "Open: " : "Open", why);
+        } else if (strstr(v, "Mitigation")) {
+            patched++;
+            fact(t, S, weakness(names[i], nice, sizeof nice), 0, "Patched");
+        } else {
+            fact(t, S, weakness(names[i], nice, sizeof nice), 2, "%s", v);
+        }
+    }
+    g_snprintf(t->f[head + 1].value, sizeof t->f[0].value, "%d patched, %d open, %d not affected", patched, open, clean);
+    t->f[head + 1].tone = open ? -1 : 0;
+}
+
+static guint64 meminfo_kb(const char *text, const char *key)
+{
+    gsize len = strlen(key);
+    for (const char *l = text; l && *l; l = strchr(l, '\n'), l = l ? l + 1 : NULL)
+        if (!strncmp(l, key, len) && l[len] == ':')
+            return g_ascii_strtoull(l + len + 1, NULL, 10);
+    return 0;
+}
+
+static void tech_mem(Model *m, const Config *c)
+{
+    Facts *t = &m->mem.tech;
+    const char *S = "MODULES", *db = "+dmi:id";
+    char a[96], b[96], key[48];
+    t->n = 0;
+    /* the modules as the board describes them; udev keeps the description readable without a password */
+    int slots = udev_fact(db, "MEMORY_ARRAY_NUM_DEVICES", a, sizeof a) ? MIN(atoi(a), 16) : 0, used = 0;
+    guint64 most = udev_fact(db, "MEMORY_ARRAY_MAX_CAPACITY", a, sizeof a) ? g_ascii_strtoull(a, NULL, 10) : 0;
+    int head = t->n;
+    if (slots > 0)
+        fact(t, S, "Slots", 0, " ");
+    for (int i = 0; i < slots; i++) {
+        char type[24] = "", speed[16] = "", form[24] = "", where[28] = "", maker[32] = "", part[40] = "", size[24];
+        g_snprintf(key, sizeof key, "MEMORY_DEVICE_%d_SIZE", i);
+        guint64 bytes = udev_fact(db, key, a, sizeof a) ? g_ascii_strtoull(a, NULL, 10) : 0;
+        if (!bytes)
+            continue;
+        used++;
+#define PART(name, out) (g_snprintf(key, sizeof key, "MEMORY_DEVICE_%d_" name, i), udev_fact(db, key, out, sizeof out))
+        PART("TYPE", type);
+        PART("SPEED_MTS", speed);
+        PART("FORM_FACTOR", form);
+        PART("LOCATOR", where);
+        PART("MANUFACTURER", maker);
+        PART("PART_NUMBER", part);
+#undef PART
+        if (!where[0])
+            g_snprintf(where, sizeof where, "Slot %d", i + 1);
+        size_text(size, sizeof size, (double)bytes, 1024);
+        fact(t, S, where, 0, "%s %s%s%s%s%s", size, type, speed[0] ? "-" : "", speed, form[0] ? " " : "", form);
+        if (maker[0] || part[0])
+            fact(t, S, "   made by", 2, "%s%s%s", maker, maker[0] && part[0] ? " " : "", part);
+    }
+    if (slots > 0) {
+        size_text(a, sizeof a, (double)most, 1024);
+        g_snprintf(t->f[head].value, sizeof t->f[0].value, most ? "%d of %d used, up to %s" : "%d of %d used", used, slots, a);
+    }
+
+    S = "SYSTEM";
+    static char text[8192];
+    text[0] = '\0';
+    if (slurp(P("/proc/swaps")) > 0)
+        g_strlcpy(text, buf, sizeof text);
+    for (const char *l = strchr(text, '\n'); l && l[1]; l = strchr(l + 1, '\n')) {
+        char path[256];
+        unsigned long long size = 0, busy = 0;
+        if (sscanf(l + 1, "%255s %*s %llu %llu", path, &size, &busy) != 3)
+            continue;
+        const char *name = strrchr(path, '/');
+        size_text(a, sizeof a, (double)busy * 1024, c->byte_base);
+        size_text(b, sizeof b, (double)size * 1024, c->byte_base);
+        g_snprintf(key, sizeof key, "Swap %s", name ? name + 1 : path);
+        fact(t, S, key, 0, "%s / %s", a, b);
+    }
+    double swappiness = rd_num(P("/proc/sys/vm/swappiness"), -1);
+    if (swappiness >= 0)
+        fact(t, S, "Swappiness", 0, "%.0f", swappiness);
+    a[0] = '\0';
+    if (rd_str(P("/sys/kernel/mm/transparent_hugepage/enabled"), a, sizeof a)) {
+        char *from = strchr(a, '['), *to = from ? strchr(from, ']') : NULL;
+        if (to) {
+            *to = '\0';
+            fact(t, S, "Huge pages", 0, "%s", from + 1);
+        }
+    }
+    if (slurp(P("/proc/meminfo")) > 0) {
+        guint64 asked = meminfo_kb(buf, "Committed_AS"), limit = meminfo_kb(buf, "CommitLimit"),
+                kernel = meminfo_kb(buf, "Slab") + meminfo_kb(buf, "KernelStack") + meminfo_kb(buf, "PageTables"),
+                dirty = meminfo_kb(buf, "Dirty");
+        if (limit) {
+            size_text(a, sizeof a, (double)asked * 1024, c->byte_base);
+            size_text(b, sizeof b, (double)limit * 1024, c->byte_base);
+            fact(t, S, "Promised to programs", 0, "%s of %s", a, b);
+        }
+        if (kernel) {
+            size_text(a, sizeof a, (double)kernel * 1024, c->byte_base);
+            fact(t, S, "The kernel's own", 0, "%s", a);
+        }
+        size_text(a, sizeof a, (double)dirty * 1024, c->byte_base);
+        fact(t, S, "Waiting to be written", 0, "%s", a);
+    }
+}
+
+static void tech_gpu(Gpu *g)
+{
+    Facts *t = &g->tech;
+    const char *S = "HARDWARE";
+    char a[96] = "", b[64] = "", d[64] = "";
+    t->n = 0;
+    char *real = realpath(P("/sys/class/drm/%s/device", g->id), NULL);
+    const char *slot = real ? strrchr(real, '/') : NULL;
+    if (slot && strchr(slot, ':'))
+        fact(t, S, "Slot", 0, "%s", !strncmp(slot + 1, "0000:", 5) ? slot + 6 : slot + 1);
+    free(real);
+    rd_str(P("/sys/class/drm/%s/device/vendor", g->id), a, sizeof a);
+    rd_str(P("/sys/class/drm/%s/device/device", g->id), b, sizeof b);
+    rd_str(P("/sys/class/drm/%s/device/revision", g->id), d, sizeof d);
+    if (a[0] && b[0])
+        fact(t, S, "Hardware number", 0, "%s:%s%s%s", !strncmp(a, "0x", 2) ? a + 2 : a, !strncmp(b, "0x", 2) ? b + 2 : b,
+             d[0] ? " rev " : "", !strncmp(d, "0x", 2) ? d + 2 : d);
+    double boot = rd_num(P("/sys/class/drm/%s/device/boot_vga", g->id), -1);
+    if (boot >= 0)
+        fact(t, S, "Role", 0, "%s", boot > 0 ? "Main card" : "Second card");
+    a[0] = '\0';
+    if (rd_str(P("/sys/class/drm/%s/device/power_state", g->id), a, sizeof a) && a[0])
+        fact(t, S, "Power state", 0, "%s%s", a, !strcmp(a, "D0") ? ", running" : !strncmp(a, "D3", 2) ? ", powered down" : "");
+    if (g->asleep)
+        return; /* a card that sleeps is not asked: a question would wake it */
+    a[0] = '\0';
+    int width = (int)rd_num(P("/sys/class/drm/%s/device/current_link_width", g->id), 0);
+    if (rd_str(P("/sys/class/drm/%s/device/current_link_speed", g->id), a, sizeof a) && a[0] && !strstr(a, "Unknown") && width > 0) {
+        char *cut = strstr(a, " PCIe");
+        if (cut)
+            *cut = '\0';
+        fact(t, S, "PCIe link", 0, "%s ×%d", a, width);
+    }
+    double lo = rd_num(P("/sys/class/drm/%s/gt_min_freq_mhz", g->id), -1), hi = rd_num(P("/sys/class/drm/%s/gt_max_freq_mhz", g->id), -1);
+    if (hi > 0)
+        fact(t, S, "Speed range", 0, "%.0f – %.0f MHz", MAX(lo, 0), hi);
+    a[0] = b[0] = '\0';
+    rd_str(P("/sys/class/drm/%s/device/power_method", g->id), a, sizeof a);
+    rd_str(P("/sys/class/drm/%s/device/power_dpm_state", g->id), b, sizeof b);
+    if (a[0] || b[0])
+        fact(t, S, "Power saving", 0, "%s%s%s", a, a[0] && b[0] ? ", " : "", b);
+    /* its outputs with a screen on them */
+    static char outs[16][40];
+    int n = 0;
+    gsize own = strlen(g->id);
+    DIR *dir = opendir(P("/sys/class/drm"));
+    struct dirent *e;
+    while (dir && (e = readdir(dir)))
+        if (!strncmp(e->d_name, g->id, own) && e->d_name[own] == '-' && n < 16)
+            g_strlcpy(outs[n++], e->d_name, sizeof outs[0]);
+    if (dir)
+        closedir(dir);
+    qsort(outs, (size_t)n, sizeof outs[0], by_name);
+    for (int i = 0; i < n; i++) {
+        char mode[64] = "", on[16] = "";
+        a[0] = '\0';
+        if (!rd_str(P("/sys/class/drm/%s/status", outs[i]), a, sizeof a) || strcmp(a, "connected"))
+            continue;
+        rd_str(P("/sys/class/drm/%s/modes", outs[i]), mode, sizeof mode);
+        mode[strcspn(mode, "\n")] = '\0';
+        rd_str(P("/sys/class/drm/%s/enabled", outs[i]), on, sizeof on);
+        fact(t, "DISPLAYS", outs[i] + own + 1, 0, "%s%s", mode[0] ? mode : "connected", !strcmp(on, "disabled") ? ", off" : "");
+    }
+}
+
 void collect(Model *m, const Config *c, CollectMode mode, unsigned focus)
 {
     gint64 now = g_get_monotonic_time();
@@ -1451,6 +1798,24 @@ void collect(Model *m, const Config *c, CollectMode mode, unsigned focus)
         collect_mem(m);
     collect_sensors(m, c, now, rates);
     collect_gpu(m, c, now, dt, rates);
+    /* the technical details: only while their card is open, at once when it opens, then now and then */
+    if (!c->details)
+        m->cpu.tech.n = m->mem.tech.n = 0;
+    if (!OPEN(K_CPU) || !c->details)
+        m->t_tech_cpu = 0;
+    else if (due(&m->t_tech_cpu, c->details_every_s, now))
+        tech_cpu(m);
+    if (!OPEN(K_MEM) || !c->details)
+        m->t_tech_mem = 0;
+    else if (due(&m->t_tech_mem, c->details_every_s, now))
+        tech_mem(m, c);
+    if (!OPEN(K_GPU) || !c->details)
+        m->t_tech_gpu = 0;
+    else if (due(&m->t_tech_gpu, c->details_every_s, now))
+        for (int i = 0; i < m->n_gpu; i++)
+            tech_gpu(&m->gpu[i]);
+    for (int i = 0; i < m->n_gpu && !c->details; i++)
+        m->gpu[i].tech.n = 0;
     collect_disks(m, c, now, dt, rates, OPEN(K_DISK));
     collect_nets(m, c, dt, rates, OPEN(K_NET));
     /* the network disks: now and then, and at once when the network's card opens */
@@ -1565,6 +1930,14 @@ void model_dump(const Model *m, const Config *c, GString *o)
                                b->id, b->serial);
     }
     g_string_append_printf(o, "battery.ac=%d\n", m->has_ac ? m->ac_online : -1);
+    for (int i = 0; i < m->cpu.tech.n; i++)
+        g_string_append_printf(o, "cpu.tech.%s.%s=%s\n", m->cpu.tech.f[i].section, m->cpu.tech.f[i].label, m->cpu.tech.f[i].value);
+    for (int i = 0; i < m->mem.tech.n; i++)
+        g_string_append_printf(o, "memory.tech.%s.%s=%s\n", m->mem.tech.f[i].section, m->mem.tech.f[i].label, m->mem.tech.f[i].value);
+    for (int j = 0; j < m->n_gpu; j++)
+        for (int i = 0; i < m->gpu[j].tech.n; i++)
+            g_string_append_printf(o, "gpu.%s.tech.%s.%s=%s\n", m->gpu[j].id, m->gpu[j].tech.f[i].section, m->gpu[j].tech.f[i].label,
+                                   m->gpu[j].tech.f[i].value);
     for (int i = 0; i < m->n_periph; i++)
         g_string_append_printf(o, "battery.device%d=%s %.0f\n", i, m->periph[i].name, m->periph[i].pct);
     for (int i = 0; i < m->n_bt; i++)

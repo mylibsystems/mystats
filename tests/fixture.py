@@ -22,7 +22,7 @@ def link(root, path, target):
     os.symlink(target, full)
 
 
-def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, bluetooth_off=False):
+def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, bluetooth_off=False, patches_off=False):
     step = 1 if later else 0
     # two cores; between the samples: core 0 half busy, core 1 idle
     #                 user nice system idle iowait irq softirq steal
@@ -33,7 +33,31 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
                                          for name, v in (("cpu ", total), ("cpu0", cpu0), ("cpu1", cpu1))) + "\nintr 1 2 3\n")
     write(root, "/proc/loadavg", "1.50 1.00 0.50 2/300 4242")
     write(root, "/proc/uptime", "90000.00 100000.00")
-    write(root, "/proc/cpuinfo", "processor\t: 0\nmodel name\t: Intel(R) Core(TM) i5-0000U CPU @ 2.00GHz\n")
+    write(root, "/proc/cpuinfo", "processor\t: 0\ncpu family\t: 6\nmodel\t\t: 58\n"
+                                 "model name\t: Intel(R) Core(TM) i5-0000U CPU @ 2.00GHz\nstepping\t: 9\nmicrocode\t: 0x21\n"
+                                 "cpu cores\t: 1\nflags\t\t: fpu vmx sse4_2 aes avx\n"
+                                 "address sizes\t: 36 bits physical, 48 bits virtual\n\nprocessor\t: 1\n")
+    # the technical details: speed range, caches, the weaknesses of the processor and their patches
+    write(root, "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_min_freq", "800000")
+    write(root, "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", "schedutil")
+    write(root, "/sys/devices/system/cpu/intel_pstate/no_turbo", "0")
+    write(root, "/sys/devices/system/cpu/smt/control", "on")
+    write(root, "/sys/devices/system/cpu/smt/active", "1")
+    for index, (level, kind, size) in enumerate(((1, "Data", "32K"), (1, "Instruction", "32K"), (2, "Unified", "256K"), (3, "Unified", "8192K"))):
+        for name, value in (("level", level), ("type", kind), ("size", size)):
+            write(root, f"/sys/devices/system/cpu/cpu0/cache/index{index}/{name}", str(value))
+    for name, state in (("meltdown", "Mitigation: PTI"), ("srbds", "Vulnerable: No microcode"), ("retbleed", "Not affected"),
+                        ("itlb_multihit", "KVM: Mitigation: Split huge pages")):
+        write(root, f"/sys/devices/system/cpu/vulnerabilities/{name}", state)
+    write(root, "/proc/cmdline", "BOOT_IMAGE=/boot/vmlinuz ro quiet" + (" mitigations=off" if patches_off else ""))
+    # the memory modules as udev read them from the board, and the swap places
+    write(root, "/run/udev/data/+dmi:id", "\n".join([
+        "E:MEMORY_ARRAY_MAX_CAPACITY=17179869184", "E:MEMORY_ARRAY_NUM_DEVICES=2", "E:MEMORY_DEVICE_0_SIZE=8589934592",
+        "E:MEMORY_DEVICE_0_FORM_FACTOR=SODIMM", "E:MEMORY_DEVICE_0_LOCATOR=Slot A", "E:MEMORY_DEVICE_0_TYPE=DDR3",
+        "E:MEMORY_DEVICE_0_SPEED_MTS=1600", "E:MEMORY_DEVICE_0_MANUFACTURER=Fakesung", "E:MEMORY_DEVICE_0_PART_NUMBER=FK-8G",
+        "E:MEMORY_DEVICE_1_LOCATOR=Slot B"]))
+    write(root, "/proc/swaps", "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/swap.img file\t\t2000000\t\t500000\t\t-1\n")
+    write(root, "/proc/sys/vm/swappiness", "60")
     write(root, "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq", "3000000")
     for core in (0, 1):
         write(root, f"/sys/devices/system/cpu/cpu{core}/cpufreq/scaling_cur_freq", str(1500000 + core * 1000000))
@@ -148,6 +172,15 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
     write(root, "/sys/class/drm/card0/device/device", "0x1234")
     write(root, "/sys/class/drm/card0/device/power/runtime_status", "suspended" if gpu_asleep else "active")
     write(root, "/sys/class/drm/card0/device/gpu_busy_percent", "42")
+    write(root, "/sys/class/drm/card0/device/revision", "0x09")
+    write(root, "/sys/class/drm/card0/device/boot_vga", "1")
+    write(root, "/sys/class/drm/card0/device/power_state", "D3cold" if gpu_asleep else "D0")
+    write(root, "/sys/class/drm/card0/device/current_link_speed", "5.0 GT/s PCIe")
+    write(root, "/sys/class/drm/card0/device/current_link_width", "16")
+    write(root, "/sys/class/drm/card0-LVDS-1/status", "connected")
+    write(root, "/sys/class/drm/card0-LVDS-1/enabled", "enabled")
+    write(root, "/sys/class/drm/card0-LVDS-1/modes", "1366x768\n1024x768")
+    write(root, "/sys/class/drm/card0-HDMI-A-1/status", "disconnected")
     write(root, "/sys/class/drm/card0/device/mem_info_vram_total", str(2048 * MB))
     write(root, "/sys/class/drm/card0/device/mem_info_vram_used", str(512 * MB))
     write(root, "/usr/share/misc/pci.ids", "# made up\n1002  Advanced Micro Devices, Inc. [AMD/ATI]\n\t1234  Thing [Radeon Fake 9000]\n8086  Intel\n")

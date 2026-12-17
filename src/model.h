@@ -41,6 +41,18 @@ static inline double hist_at(const Hist *h, int k)
     return k < h->n ? h->v[(h->head - 1 - k + 2 * HIST_MAX) % HIST_MAX] : 0;
 }
 
+/* The technical details of a device: what the system knows of the part, in rows under section titles. */
+#define MAX_FACTS 44
+typedef struct {
+    char section[20], label[28], value[60];
+    signed char tone; /* 0 plain, 1 good, -1 bad, 2 dim */
+} Fact;
+
+typedef struct {
+    Fact f[MAX_FACTS];
+    int n;
+} Facts;
+
 typedef struct {
     char model[96];
     int cores;
@@ -51,12 +63,14 @@ typedef struct {
     double load[3], uptime;
     Hist h_total, h_sys;
     guint64 p_tot[MAX_CORES + 1], p_idle[MAX_CORES + 1], p_user, p_sys, p_iow;
+    Facts tech;
 } Cpu;
 
 typedef struct {
     guint64 total, used, app, cache, free, swap_total, swap_used, zram_orig, zram_used;
     double pct;
     Hist h_used;
+    Facts tech;
 } Mem;
 
 typedef struct {
@@ -65,6 +79,7 @@ typedef struct {
     double busy, temp, mhz, mhz_max; /* < 0 = unknown */
     guint64 vram_used, vram_total, p_rc6;
     Hist h_busy;
+    Facts tech;
 } Gpu;
 
 typedef struct {
@@ -192,7 +207,7 @@ typedef struct {
     Proc top_cpu[MAX_TOP], top_mem[MAX_TOP];
     int n_top;
     GHashTable *proc_prev;
-    gint64 t_prev, t_sens, t_scan, t_mounts, t_bat, t_dtemp, t_gpu, t_top, t_smart, t_shares;
+    gint64 t_prev, t_sens, t_scan, t_mounts, t_bat, t_dtemp, t_gpu, t_top, t_smart, t_shares, t_tech_cpu, t_tech_mem, t_tech_gpu;
     guint64 tick;
     guint64 rev; /* goes up whenever the model changes: what was laid out for one rev holds for it */
 } Model;

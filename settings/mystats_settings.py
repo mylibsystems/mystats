@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 
-__version__ = "0.14.1"
+__version__ = "0.14.2"
 
 HOMEPAGE = "https://github.com/mylibsystems/mystats"
 CLI = os.environ.get("MYSTATS_CLI") or shutil.which("mystats") or "/usr/local/bin/mystats"

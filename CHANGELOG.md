@@ -1,3 +1,9 @@
+## v0.14.2 (2026-12-17)
+
+### Fix
+
+- a crash while the panel starts the item: the slow lane told of its first answer on its own thread
+
 ## v0.14.1 (2026-12-17)
 
 ### Perf

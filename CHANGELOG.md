@@ -1,3 +1,9 @@
+## v0.10.0 (2026-12-17)
+
+### Feat
+
+- a card of technical details beside the processor, the graphics and the memory: cores, caches, security patches, modules, displays
+
 ## v0.9.0 (2026-12-17)
 
 ### Feat

@@ -1,1 +1,1 @@
-#define MYSTATS_VERSION "0.9.0"
+#define MYSTATS_VERSION "0.10.0"

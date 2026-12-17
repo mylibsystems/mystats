@@ -1,3 +1,10 @@
+## v0.13.0 (2026-12-17)
+
+### Feat
+
+- a sound widget: volume, output, microphone, the programs playing and recording, from PipeWire or PulseAudio
+- a Bluetooth device tells what it is, what it can do, its audio codec and what it plays
+
 ## v0.12.0 (2026-12-17)
 
 ### Feat

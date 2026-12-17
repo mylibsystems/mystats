@@ -1,3 +1,9 @@
+## v0.10.1 (2026-12-17)
+
+### Fix
+
+- the technical details are a second column of the same card, never a card of their own; the processor lists only the open weaknesses
+
 ## v0.10.0 (2026-12-17)
 
 ### Feat

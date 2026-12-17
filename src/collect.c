@@ -902,7 +902,8 @@ static void wifi_details(Net *n)
         g_snprintf(key, sizeof key, "%s:", n->id);
         char *p = strstr(buf, key);
         double link = 0, level = 0;
-        if (p && sscanf(p + strlen(key), "%*s %lf. %lf.", &link, &level) >= 1) {
+        /* "0000   70.  -38.": the dot after a number belongs to the number, so none is asked for apart */
+        if (p && sscanf(p + strlen(key), "%*s %lf %lf", &link, &level) >= 1) {
             n->quality = (int)CLAMP(link * 100 / 70, 0, 100);
             n->signal_dbm = (int)level;
         }
@@ -2066,9 +2067,9 @@ void model_dump(const Model *m, const Config *c, GString *o)
     for (int i = 0; i < m->n_net; i++) {
         const Net *n = &m->net[i];
         g_string_append_printf(o, "network.%s.type=%s\nnetwork.%s.up=%d\nnetwork.%s.rx_bps=%.0f\nnetwork.%s.tx_bps=%.0f\nnetwork.%s.speed=%d\n"
-                               "network.%s.quality=%d\nnetwork.%s.visible=%d\nnetwork.%s.software=%d\nnetwork.%s.model=%s\n",
+                               "network.%s.quality=%d\nnetwork.%s.visible=%d\nnetwork.%s.software=%d\nnetwork.%s.model=%s\nnetwork.%s.signal_dbm=%d\n",
                                n->id, n->type, n->id, n->up, n->id, n->rx_bps, n->id, n->tx_bps, n->id, n->speed, n->id, n->quality,
-                               n->id, model_visible(m, c, K_NET, i), n->id, n->software, n->id, n->model);
+                               n->id, model_visible(m, c, K_NET, i), n->id, n->software, n->id, n->model, n->id, n->signal_dbm);
     }
     for (int i = 0; i < m->n_bat; i++) {
         const Bat *b = &m->bat[i];

@@ -172,6 +172,7 @@ class CollectTest(Machine):
         self.machine(first={"wifi_link": False}, second={"wifi_link": True})
         d = self.dump()
         self.assertEqual((d["network.wlan0.visible"], d["network.wlan0.quality"]), ("1", "50"))
+        self.assertEqual(d["network.wlan0.signal_dbm"], "-75")  # read as 0 until v0.11.1: the level was never taken
 
     def test_a_vpn_is_no_device_of_its_own(self):
         self.machine()

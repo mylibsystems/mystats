@@ -1,3 +1,9 @@
+## v0.12.0 (2026-12-17)
+
+### Feat
+
+- the graphics card tells what it accelerates (OpenGL, Vulkan, video decoding and encoding)
+
 ## v0.11.1 (2026-12-17)
 
 ### Fix

@@ -1,3 +1,9 @@
+## v0.7.2 (2026-12-17)
+
+### Fix
+
+- a network disk that does not answer reads so alone, the others keep their numbers
+
 ## v0.7.1 (2026-12-17)
 
 ### Fix

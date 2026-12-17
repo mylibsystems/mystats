@@ -2,7 +2,7 @@
 name = "cz_conventional_commits"
 tag_format = "v$version"
 version_scheme = "semver"
-version = "0.7.1"
+version = "0.7.2"
 version_files = [
     ".cz.toml:version",
     "src/version.h:MYSTATS_VERSION",

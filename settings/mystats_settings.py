@@ -7,6 +7,7 @@ This is its settings window: a process of its own, started from the popup's gear
 holds that). A change is saved at once and the panel follows it at once.
 """
 
+import functools
 import os
 import shutil
 import subprocess
@@ -254,12 +255,23 @@ def save(settings, path=None):
     return path
 
 
+@functools.lru_cache(maxsize=None)
+def asked(*args):
+    """What the command answers, asked once for as long as the window lives: several rows list the same devices."""
+    try:
+        return subprocess.run([CLI, *args, "--samples", "1"], capture_output=True, text=True, timeout=20, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def answer(run, *args):
+    """As asked(), or from a test's stand-in for the command."""
+    return asked(*args) if run is subprocess.run else run([CLI, *args, "--samples", "1"], capture_output=True, text=True, timeout=20, check=False).stdout
+
+
 def devices(run=subprocess.run):
     """[(id like "disk:sdb", name)] of every device the plugin finds now."""
-    try:
-        out = run([CLI, "--devices", "--samples", "1"], capture_output=True, text=True, timeout=20, check=False).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return []
+    out = answer(run, "--devices")
     return [tuple(line.split("\t")[:2]) for line in out.splitlines() if line.count("\t") >= 2]
 
 
@@ -268,10 +280,7 @@ SENSOR_PICKS = [("cpu", "Processor"), ("hottest", "The hottest sensor"), ("avera
 
 def sensor_choices(run=subprocess.run):
     """[(value, label)]: the three summaries, then every temperature sensor the plugin reads now."""
-    try:
-        out = run([CLI, "--dump", "--samples", "1"], capture_output=True, text=True, timeout=20, check=False).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        out = ""
+    out = answer(run, "--dump")
     names = []
     for line in out.splitlines():
         key, _, value = line.partition("=")

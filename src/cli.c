@@ -25,7 +25,8 @@ static const char *HELP =
     "         --samples N (2),\n"
     "         --wait MS between samples (1000), --theme dark|light, --root DIR and --root2 DIR (read /proc and\n"
     "         /sys under DIR; the second sample under the second), --dt SECONDS (taken as the time between samples),\n"
-    "         --background (ask the slow questions in a worker thread, as the panel plugin does)\n";
+    "         --background (ask the slow questions in a worker thread, as the panel plugin does),\n"
+    "         --as-panel (read only what the panel shows while no popup is open: for measuring what that costs)\n";
 
 static void devices(const Model *m, const Config *c)
 {
@@ -53,9 +54,7 @@ static void devices(const Model *m, const Config *c)
             } else if (k == K_CAM) {
                 name = m->cam[0].name;
             } else if (k == K_KBD || k == K_PTR) {
-                for (int j = m->n_in - 1; j >= 0; j--)
-                    if (m->in[j].kind == (k == K_KBD ? IN_KEYBOARD : IN_POINTER))
-                        name = m->in[j].name;
+                name = m->in[k == K_KBD ? m->first_kbd : m->first_ptr].name;
             } else if (k == K_USB) {
                 g_snprintf(text, sizeof text, "USB (%d devices)", m->n_usb_dev);
                 name = text;
@@ -77,6 +76,7 @@ int main(int argc, char **argv)
     const char *action = NULL, *file = NULL, *kind_name = "all", *root = NULL, *root2 = NULL, *theme = "dark";
     char *settings = config_path();
     int height = 24, samples = 2, wait_ms = 1000, max_width = 0;
+    gboolean as_panel = FALSE;
     double dt = 0;
     gboolean in_background = FALSE;
     for (int i = 1; i < argc; i++) {
@@ -106,6 +106,8 @@ int main(int argc, char **argv)
             height = atoi(argv[++i]);
         } else if (!strcmp(a, "--max-width") && next) {
             max_width = atoi(argv[++i]);
+        } else if (!strcmp(a, "--as-panel")) {
+            as_panel = TRUE;
         } else if (!strcmp(a, "--samples") && next) {
             samples = atoi(argv[++i]);
         } else if (!strcmp(a, "--wait") && next) {
@@ -163,7 +165,7 @@ int main(int argc, char **argv)
             if (root2)
                 collect_set_root(root2);
         }
-        collect(&m, &c, COLLECT_ALL, FOCUS_ALL);
+        collect(&m, &c, as_panel ? COLLECT_PANEL : COLLECT_ALL, FOCUS_ALL);
         if (in_background) { /* as the panel plugin does it: the slow questions in their own thread */
             slow_wait();
             collect_merge(&m, &c);

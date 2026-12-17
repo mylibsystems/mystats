@@ -267,8 +267,9 @@ typedef struct {
     Sound sound;
     Cam cam[MAX_CAMS];
     int n_cam;
+    gboolean filming; /* a camera is in use */
     InDev in[MAX_INPUTS];
-    int n_in, n_kbd, n_ptr;
+    int n_in, n_kbd, n_ptr, first_kbd, first_ptr; /* first_*: where the first of its kind is in `in` */
     gboolean caps;   /* Caps Lock is on, on any keyboard */
     char layout[24]; /* the keyboard layouts: us,ua */
     UsbDev usb[MAX_USB];

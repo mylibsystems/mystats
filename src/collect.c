@@ -634,7 +634,8 @@ static int by_id(const void *a, const void *b)
 }
 
 /* The disk a partition or mapping belongs to ("sda3", "nvme0n1p2", "dm-0"), or NULL. */
-static Disk *disk_of(Model *m, const char *part)
+/* `owner`: the disk the kernel's own link names as holding the part ("" = none does), NULL = not known: look. */
+static Disk *disk_of(Model *m, const char *part, const char *owner)
 {
     char slave[64] = "";
     if (!strncmp(part, "dm-", 3)) {
@@ -648,9 +649,10 @@ static Disk *disk_of(Model *m, const char *part)
         if (!slave[0])
             return NULL;
         part = slave;
+        owner = NULL;
     }
     for (int i = 0; i < m->n_disk; i++)
-        if (!strcmp(part, m->disk[i].id) || exists(P("/sys/block/%s/%s", m->disk[i].id, part)))
+        if (!strcmp(part, m->disk[i].id) || (owner ? !strcmp(owner, m->disk[i].id) : exists(P("/sys/block/%s/%s", m->disk[i].id, part))))
             return &m->disk[i];
     return NULL;
 }
@@ -731,11 +733,13 @@ static void collect_mounts(Model *m, const Config *c, gboolean refresh)
     }
     char *text = NULL;
     if (g_file_get_contents(P("/proc/self/mountinfo"), &text, NULL, NULL)) {
-        char **lines = g_strsplit(text, "\n", -1);
-        for (char **l = lines; *l; l++) {
-            char *sep = strstr(*l, " - ");
-            char devno[32], mroot[256], path[256], fs[32], src[256], part[64] = "";
-            if (!sep || sscanf(*l, "%*d %*d %31s %255s %255s", devno, mroot, path) != 3 ||
+        for (char *line = text, *end; line && *line; line = end ? end + 1 : NULL) {
+            if ((end = strchr(line, '\n')))
+                *end = '\0';
+            char *sep = strstr(line, " - ");
+            char devno[32], mroot[256], path[256], fs[32], src[256], part[64] = "", target[256] = "";
+            const char *owner = NULL;
+            if (!sep || sscanf(line, "%*d %*d %31s %255s %255s", devno, mroot, path) != 3 ||
                 sscanf(sep + 3, "%31s %255s", fs, src) != 2)
                 continue;
             if (network_fs(fs)) {
@@ -745,11 +749,16 @@ static void collect_mounts(Model *m, const Config *c, gboolean refresh)
             }
             if (strcmp(mroot, "/"))
                 continue;
-            if (strncmp(devno, "0:", 2))
-                link_name(P("/sys/dev/block/%s", devno), part, sizeof part, NULL, 0);
+            if (strncmp(devno, "0:", 2) && link_name(P("/sys/dev/block/%s", devno), part, sizeof part, target, sizeof target)) {
+                /* ".../block/sda/sda3": the folder above a partition is its disk; above a whole disk it is "block" */
+                char *last = strrchr(target, '/');
+                *last = '\0';
+                owner = strrchr(target, '/');
+                owner = owner && strcmp(owner + 1, "block") ? owner + 1 : "";
+            }
             if (!part[0] && !strncmp(src, "/dev/", 5))
                 g_strlcpy(part, strrchr(src, '/') + 1, sizeof part);
-            Disk *d = part[0] ? disk_of(m, part) : NULL;
+            Disk *d = part[0] ? disk_of(m, part, owner) : NULL;
             if (!d || d->n_mounts >= MAX_MOUNTS)
                 continue;
             gboolean twice = FALSE;
@@ -772,7 +781,6 @@ static void collect_mounts(Model *m, const Config *c, gboolean refresh)
             mt->total = known->total;
             mt->used = known->used;
         }
-        g_strfreev(lines);
         g_free(text);
     }
     want_space |= refresh || missing;
@@ -782,7 +790,7 @@ static void collect_mounts(Model *m, const Config *c, gboolean refresh)
         char part[64];
         if (e->d_name[0] == '.' || !link_name(P("/dev/disk/by-label/%s", e->d_name), part, sizeof part, NULL, 0))
             continue;
-        Disk *d = disk_of(m, part);
+        Disk *d = disk_of(m, part, NULL);
         gboolean mounted = FALSE;
         for (int k = 0; d && k < d->n_mounts; k++)
             mounted |= !strcmp(d->mounts[k].src, part);
@@ -1987,6 +1995,26 @@ static void tidy_name(char *name)
     g_strstrip(name);
 }
 
+/* The names in a folder of devices, as one number: the same number, the same devices. */
+static guint dir_hash(const char *path)
+{
+    guint h = 5381;
+    DIR *dir = opendir(path);
+    struct dirent *e;
+    while (dir && (e = readdir(dir)))
+        h = h * 33 ^ g_str_hash(e->d_name);
+    if (dir)
+        closedir(dir);
+    return h;
+}
+
+/* A one-word file of a USB device (its folder, as P() takes it) says this word: power/runtime_status "suspended", removable "fixed". */
+static gboolean usb_says(const char *base, const char *file, const char *word)
+{
+    char said[16];
+    return rd_str(P("%s/%s", base, file), said, sizeof said) && !strcmp(said, word);
+}
+
 /* "USB 2.0, 480 Mb/s" of a USB device's folder. */
 static void usb_link(const char *base, char *out, gsize n)
 {
@@ -2093,13 +2121,24 @@ static int by_port(const void *a, const void *b)
     return strcmp(((const UsbDev *)a)->port, ((const UsbDev *)b)->port);
 }
 
-/* Every device on the USB buses. What does not change while a device stays plugged in (its name, its kind) is
- * kept from the last look; only whether it sleeps is read again. */
+/* Every device on the USB buses. While nothing is plugged in or pulled out only whether each sleeps is read; and
+ * what a device that stays is (its name, its kind) is kept through a look at them all. */
 static void collect_usb(Model *m, const Config *c)
 {
     static UsbDev old[MAX_USB];
+    static guint seen;
     int n_old = m->n_usb;
     double fastest = 0;
+    guint now = dir_hash(P("/sys/bus/usb/devices")) ^ (guint)c->usb_hubs;
+    if (now == seen && m->n_usb_ctrl) {
+        for (int i = 0; i < m->n_usb; i++) {
+            char base[64];
+            g_snprintf(base, sizeof base, "/sys/bus/usb/devices/%s", m->usb[i].port);
+            m->usb[i].asleep = usb_says(base, "power/runtime_status", "suspended");
+        }
+        return;
+    }
+    seen = now;
     memcpy(old, m->usb, sizeof old);
     m->n_usb = m->n_usb_dev = m->n_usb_hub = m->n_usb_ctrl = 0;
     m->usb_fastest[0] = '\0';
@@ -2155,12 +2194,12 @@ static void collect_usb(Model *m, const Config *c)
             tidy_name(u->name);
             usb_link(base, u->link, sizeof u->link);
             u->ma = (int)rd_num(P("%s/bMaxPower", base), 0);
-            u->builtin = rd_str(P("%s/removable", base), s, sizeof s) && !strcmp(s, "fixed");
+            u->builtin = usb_says(base, "removable", "fixed");
             usb_kind(base, e->d_name, u);
             if (!u->name[0])
                 g_snprintf(u->name, sizeof u->name, "%s %s", u->type, number);
         }
-        u->asleep = rd_str(P("%s/power/runtime_status", base), s, sizeof s) && !strcmp(s, "suspended");
+        u->asleep = usb_says(base, "power/runtime_status", "suspended");
     }
     if (dir)
         closedir(dir);
@@ -2212,7 +2251,23 @@ static void cam_ask(Cam *cam)
 static void collect_cams(Model *m, gboolean detail)
 {
     static Cam old[MAX_CAMS];
+    static guint seen;
     int n_old = m->n_cam;
+    guint now = dir_hash(P("/sys/class/video4linux"));
+    m->filming = FALSE;
+    if (now == seen) { /* the same cameras: only whether each films, and what one not yet asked can do */
+        for (int i = 0; i < m->n_cam; i++) {
+            Cam *cam = &m->cam[i];
+            char usb[64];
+            g_snprintf(usb, sizeof usb, "/sys/class/video4linux/%s/device/..", cam->node);
+            cam->in_use = cam->use_known && usb_says(usb, "power/runtime_status", "active");
+            m->filming |= cam->in_use;
+            if (detail && !cam->asked && !root[0])
+                cam_ask(cam);
+        }
+        return;
+    }
+    seen = now;
     memcpy(old, m->cam, sizeof old);
     m->n_cam = 0;
     DIR *dir = opendir(P("/sys/class/video4linux"));
@@ -2238,9 +2293,10 @@ static void collect_cams(Model *m, gboolean detail)
             g_snprintf(usb, sizeof usb, "%s/device/..", base);
             g_snprintf(cam->number, sizeof cam->number, "%s:%s", v, p);
             usb_link(usb, cam->link, sizeof cam->link);
-            g_strlcpy(cam->where, rd_str(P("%s/removable", usb), s, sizeof s) && !strcmp(s, "fixed") ? "Built-in" : "USB", sizeof cam->where);
-            cam->use_known = rd_str(P("%s/power/control", usb), s, sizeof s) && !strcmp(s, "auto");
-            cam->in_use = cam->use_known && rd_str(P("%s/power/runtime_status", usb), s, sizeof s) && !strcmp(s, "active");
+            g_strlcpy(cam->where, usb_says(usb, "removable", "fixed") ? "Built-in" : "USB", sizeof cam->where);
+            cam->use_known = usb_says(usb, "power/control", "auto");
+            cam->in_use = cam->use_known && usb_says(usb, "power/runtime_status", "active");
+            m->filming |= cam->in_use;
         } else {
             g_strlcpy(cam->where, "Built-in", sizeof cam->where);
         }
@@ -2354,11 +2410,17 @@ static void input_add(Model *m, const RawInput *r)
 /* The keyboards, the pointing devices and the buttons of the computer, from the kernel's one list of them. */
 static void collect_inputs(Model *m, gboolean keyboard_open)
 {
-    m->n_in = m->n_kbd = m->n_ptr = 0;
+    static guint seen;
+    gboolean listed = slurp(P("/proc/bus/input/devices")) > 0;
+    guint now = listed ? g_str_hash(buf) : 0;
+    m->n_kbd = m->n_ptr = 0;
+    m->first_kbd = m->first_ptr = -1;
     m->caps = FALSE;
-    if (slurp(P("/proc/bus/input/devices")) > 0) {
+    if (now != seen || !m->n_in) { /* the list changed: a device came or went */
         RawInput r = {0};
-        for (char *l = buf; l; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+        seen = now;
+        m->n_in = 0;
+        for (char *l = listed ? buf : NULL; l; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
             if (l[0] == '\n' || l[0] == '\0') { /* an empty line ends a device */
                 input_add(m, &r);
                 memset(&r, 0, sizeof r);
@@ -2384,8 +2446,11 @@ static void collect_inputs(Model *m, gboolean keyboard_open)
     }
     for (int i = 0; i < m->n_in; i++) { /* the list is read; now the files of each device */
         InDev *d = &m->in[i];
-        m->n_kbd += d->kind == IN_KEYBOARD;
-        m->n_ptr += d->kind == IN_POINTER;
+        if (d->kind == IN_KEYBOARD && !m->n_kbd++)
+            m->first_kbd = i;
+        if (d->kind == IN_POINTER && !m->n_ptr++)
+            m->first_ptr = i;
+        d->battery = -1;
         if (d->kind == IN_KEYBOARD && d->input >= 0) {
             double caps = rd_num(P("/sys/class/leds/input%d::capslock/brightness", d->input), -1);
             d->has_leds = caps >= 0;
@@ -2425,21 +2490,21 @@ static void collect_inputs(Model *m, gboolean keyboard_open)
 static void collect_peripherals(Model *m, const Config *c, gint64 now, unsigned focus)
 {
     gboolean cam = c->enabled[K_CAM], keys = c->enabled[K_KBD], ptr = c->enabled[K_PTR], usb = c->enabled[K_USB];
-    gboolean open = (focus & (FOCUS(K_CAM) | FOCUS(K_KBD) | FOCUS(K_PTR) | FOCUS(K_USB))) != 0;
+#define OPEN(kind) ((focus & FOCUS(kind)) != 0)
     if (!cam)
-        m->n_cam = 0;
+        m->n_cam = m->filming = 0;
     if (!keys && !ptr)
         m->n_in = m->n_kbd = m->n_ptr = 0;
     if (!usb)
         m->n_usb = m->n_usb_dev = 0;
-    if (!(cam || keys || ptr || usb) || (!due(&m->t_periph, c->periph_every_s, now) && !open))
-        return;
-    if (cam)
-        collect_cams(m, (focus & FOCUS(K_CAM)) != 0 && c->details);
-    if (keys || ptr)
-        collect_inputs(m, (focus & FOCUS(K_KBD)) != 0);
-    if (usb)
+    gboolean all = (cam || keys || ptr || usb) && due(&m->t_periph, c->periph_every_s, now);
+    if (cam && (all || OPEN(K_CAM)))
+        collect_cams(m, OPEN(K_CAM) && c->details);
+    if ((keys || ptr) && (all || OPEN(K_KBD) || OPEN(K_PTR)))
+        collect_inputs(m, OPEN(K_KBD));
+    if (usb && (all || OPEN(K_USB)))
         collect_usb(m, c);
+#undef OPEN
 }
 
 static void dump_peripherals(const Model *m, GString *o)

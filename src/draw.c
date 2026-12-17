@@ -528,9 +528,7 @@ static void feed(const Model *m, const Config *c, Kind kind, int i, Feed *f)
     case K_KBD:
     case K_PTR:
     case K_USB: { /* no load to chart: a word or a count */
-        gboolean filming = FALSE;
-        for (int j = 0; j < m->n_cam; j++)
-            filming |= m->cam[j].in_use;
+        gboolean filming = m->filming;
         g_strlcpy(f->label, kind == K_CAM ? "CAM" : kind == K_KBD ? "KBD" : kind == K_PTR ? "PTR" : "USB", sizeof f->label);
         f->h1 = NULL;
         f->templ = kind == K_CAM ? "off" : kind == K_KBD ? "CAPS" : "00";
@@ -1497,10 +1495,8 @@ static void card_sound(Card *k, const Model *m)
 static void card_cam(Card *k, const Model *m)
 {
     const Config *c = k->c;
-    gboolean filming = FALSE;
+    gboolean filming = m->filming;
     char v[48];
-    for (int i = 0; i < m->n_cam; i++)
-        filming |= m->cam[i].in_use;
     c_header(k, K_CAM, filming ? "on" : NULL, m->n_cam > 1 ? "Cameras" : "Camera", m->cam[0].name, -1, filming ? c->warn : c->accent,
              filming ? "in use" : "idle");
     for (int i = 0; i < m->n_cam; i++) {
@@ -1530,11 +1526,8 @@ static void card_input(Card *k, const Model *m, Kind kind)
 {
     const Config *c = k->c;
     InKind want = kind == K_KBD ? IN_KEYBOARD : IN_POINTER;
-    const char *first = "";
+    const char *first = m->in[kind == K_KBD ? m->first_kbd : m->first_ptr].name;
     char v[64], label[40];
-    for (int i = m->n_in - 1; i >= 0; i--)
-        if (m->in[i].kind == want)
-            first = m->in[i].name;
     g_snprintf(v, sizeof v, "%d", kind == K_KBD ? m->n_kbd : m->n_ptr);
     c_header(k, kind, NULL, kind == K_KBD ? "Keyboard" : "Pointing devices", first, -1, c->accent, kind == K_KBD && m->caps ? "CAPS" : v);
     for (int i = 0; i < m->n_in; i++) {

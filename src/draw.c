@@ -1056,55 +1056,38 @@ static void card_disk(Card *k, const Model *m, int i)
     }
 }
 
-/* Two shares of one server lie on one disk there when they are as large and as full as each
- * other; NFS and Samba count the same disk a few percent apart, so that much is allowed. */
-static gboolean same_disk(const Share *a, const Share *b)
-{
-    double slack = 0.05 * (double)MAX(a->total, b->total);
-    return fabs((double)a->total - (double)b->total) <= slack && fabs((double)a->used - (double)b->used) <= slack;
-}
-
-/* The disks of other computers that are mounted over the network: one bar for each disk there
- * (shares of one disk are as full as each other, so they are told together), its shares under it. */
+/* The disks of other computers that are mounted over the network: under each server, a bar for
+ * each mount with how full it says it is. Nothing is guessed about which mounts share a disk. */
 static void c_shares(Card *k, const Model *m)
 {
     const Config *c = k->c;
-    gboolean done[MAX_SHARES] = {FALSE};
     for (int i = 0; i < m->n_share; i++) {
         const Share *s = &m->share[i];
-        char label[96], value[64], names[200], a[24], b[24], protos[32];
-        if (done[i])
+        char label[96], value[64], a[24], b[24];
+        gboolean first = TRUE;
+        for (int j = 0; j < i && first; j++)
+            first = strcmp(m->share[j].server, s->server) != 0;
+        if (!first) /* told with the first mount of its server */
             continue;
-        if (i == 0)
-            c_section(k, "NETWORK DISKS");
-        g_strlcpy(names, s->name, sizeof names);
-        g_strlcpy(protos, s->proto, sizeof protos);
-        for (int j = i + 1; j < m->n_share; j++) {
+        g_snprintf(label, sizeof label, "NETWORK DISKS  %s", s->server);
+        for (char *p = label; *p; p++)
+            *p = g_ascii_toupper(*p);
+        c_section(k, label);
+        for (int j = i; j < m->n_share; j++) {
             const Share *o = &m->share[j];
-            if (strcmp(o->server, s->server) || o->ok != s->ok || !same_disk(s, o))
+            if (strcmp(o->server, s->server))
                 continue;
-            done[j] = TRUE;
-            g_strlcat(names, ", ", sizeof names);
-            g_strlcat(names, o->name, sizeof names);
-            if (!strstr(protos, o->proto)) {
-                g_strlcat(protos, ", ", sizeof protos);
-                g_strlcat(protos, o->proto, sizeof protos);
+            g_snprintf(label, sizeof label, "%s · %s", o->name, o->proto);
+            if (!o->ok) {
+                c_row(k, label, o->known ? "not answering" : "asking", NULL, o->known ? &c->warn : &k->p.dim);
+                continue;
             }
-        }
-        g_snprintf(label, sizeof label, "%s · %s", s->server, protos);
-        if (s->ok) {
-            fmt_bytes(a, sizeof a, (double)s->used, c->byte_base);
-            fmt_bytes(b, sizeof b, (double)s->total, c->byte_base);
+            fmt_bytes(a, sizeof a, (double)o->used, c->byte_base);
+            fmt_bytes(b, sizeof b, (double)o->total, c->byte_base);
             g_snprintf(value, sizeof value, "%s / %s", a, b);
-            double frac = s->total ? (double)s->used / (double)s->total : 0;
+            double frac = o->total ? (double)o->used / (double)o->total : 0;
             c_bar(k, label, value, frac, level(c, frac * 100, c->accent));
-            k->y -= 7;
-        } else {
-            c_row(k, label, s->known ? "not answering" : "asking", NULL, s->known ? &c->warn : &k->p.dim);
-            k->y -= 4;
         }
-        text(k->cr, k->x, k->y + 10, names, SMALL, FALSE, k->p.dim, 0, k->w);
-        k->y += 20;
     }
 }
 

@@ -712,7 +712,10 @@ static gpointer worker(gpointer unused)
         state = FINISHED;
         g_cond_broadcast(&wake);
         g_mutex_unlock(&lock);
-        g_main_context_invoke(NULL, tell, NULL); /* on the main loop, where the model lives */
+        /* On the main loop, where the model lives. Never g_main_context_invoke: while the main loop is not running yet
+         * (the panel is still starting the item) it would call `tell` right here, on this thread, and two threads
+         * would read the devices at once. */
+        g_idle_add(tell, NULL);
         g_mutex_lock(&lock);
     }
     return NULL;

@@ -57,6 +57,9 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
     if usb_disk:
         disk("sdb", 200000000, "FAKE STICK", "pci0000:00/usb1/1-1/host6", 0, 1, 1000, 2000)
         link(root, "/dev/disk/by-label/DATA", "../../sdb1")
+        # what udev knows: the drive inside the USB box, by its own name (the kernel only has the box's)
+        write(root, "/sys/devices/pci0000:00/usb1/1-1/host6/block/sdb/dev", "8:16")
+        write(root, "/run/udev/data/b8:16", "S:disk/by-id/x\nE:ID_BUS=ata\nE:ID_MODEL=FAKE_DRIVE_200\nE:ID_USB_MODEL=FAKE_STICK\n")
         os.makedirs(os.path.join(root, "mnt/data"), exist_ok=True)
     write(root, "/sys/block/loop0/size", "4096")
     write(root, "/sys/block/loop0/stat", "1 0 8 0 0 0 0 0 0 0 0")
@@ -98,6 +101,12 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
              net("wlan0", "wifi", 1 if wifi_link else None, 100, 100),
              net("tun0", "vpn", 1, 4000 + 2000 * step, 3000)]
     write(root, "/sys/class/net/tun0/tun_flags", "0x1001")
+    # the adapters as the hardware list names them: eth0 in full, wlan0 known only by what it calls itself
+    write(root, "/sys/class/net/eth0/ifindex", "2")
+    write(root, "/run/udev/data/n2", "E:ID_BUS=pci\nE:ID_VENDOR_FROM_DATABASE=Fakeware Semiconductor Co., Ltd.\n"
+                                     "E:ID_MODEL_FROM_DATABASE=FK8111 PCI Express Gigabit Ethernet Controller\n")
+    write(root, "/sys/class/net/wlan0/ifindex", "3")
+    write(root, "/run/udev/data/n3", "E:ID_MODEL=Fake_Air_6000\n")
     for hardware in ("eth0", "wlan0"):  # a real card hangs on a bus
         os.makedirs(os.path.join(root, f"sys/devices/pci0000:00/{hardware}"), exist_ok=True)
         if not os.path.lexists(os.path.join(root, f"sys/class/net/{hardware}/device")):
@@ -146,6 +155,10 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
     # bluetooth: one radio with two links, switched on or off
     write(root, "/sys/class/bluetooth/hci0/rfkill1/soft", "1" if bluetooth_off else "0")
     write(root, "/sys/class/bluetooth/hci0/rfkill1/hard", "0")
+    os.makedirs(os.path.join(root, "sys/devices/usb1/1-2/1-2:1.0"), exist_ok=True)
+    link(root, "/sys/class/bluetooth/hci0/device", "../../../devices/usb1/1-2/1-2:1.0")
+    write(root, "/sys/devices/usb1/1-2/dev", "189:5")
+    write(root, "/run/udev/data/c189:5", "E:ID_MODEL=07da\nE:ID_VENDOR_FROM_DATABASE=Fakeware Corp.\nE:ID_MODEL_FROM_DATABASE=Blue Radio 4\n")
     write(root, "/sys/class/bluetooth/hci0/bytes", f"{50000 + 20000 * step} {9000 + 4000 * step}")  # 10000 and 2000 B/s
     for handle in (256, 257):
         os.makedirs(os.path.join(root, f"sys/class/bluetooth/hci0:{handle}"), exist_ok=True)

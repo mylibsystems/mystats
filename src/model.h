@@ -96,6 +96,7 @@ typedef struct {
 
 typedef struct {
     char id[24], type[10]; /* ethernet wifi vpn usb other */
+    char model[72];        /* the adapter, as the hardware list names it; empty = not known */
     gboolean up, seen, primed;
     gboolean software; /* a VPN or a tunnel: no hardware, so no item of its own; shown on the card of the network in use */
     guint64 p_rx, p_tx, rx_total, tx_total;
@@ -140,7 +141,7 @@ typedef struct {
 } BtInfo;
 
 typedef struct {
-    char id[16];
+    char id[16], model[72]; /* model: the radio, as the hardware list names it */
     gboolean on, seen;
     int links; /* connections the radio holds now */
     gboolean primed, counted; /* counted: the radio told its byte counters */

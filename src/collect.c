@@ -132,6 +132,52 @@ static gboolean link_name(const char *path, char *name, gsize n, char *full, gsi
     return TRUE;
 }
 
+/* One fact from the device database udev keeps in /run/udev/data/<name>: a small file, nobody is asked. */
+static gboolean udev_fact(const char *name, const char *key, char *out, gsize n)
+{
+    gsize len = strlen(key);
+    out[0] = '\0';
+    if (slurp(P("/run/udev/data/%s", name)) <= 0)
+        return FALSE;
+    for (char *l = buf; l; l = strchr(l, '\n'), l = l ? l + 1 : NULL)
+        if (l[0] == 'E' && l[1] == ':' && !strncmp(l + 2, key, len) && l[2 + len] == '=') {
+            gsize i = 0;
+            for (const char *p = l + 3 + len; *p && *p != '\n' && i + 1 < n; p++)
+                out[i++] = *p;
+            out[i] = '\0';
+            g_strstrip(out);
+            return out[0] != '\0';
+        }
+    return FALSE;
+}
+
+/* What a device is, in the words of the hardware list: "Intel Centrino Advanced-N 6235 (AGN)". The maker is cut
+ * to its first word, and the words that only name the slot or the kind of part are left out. */
+static void udev_model(const char *name, char *out, gsize n)
+{
+    char maker[64], model[96];
+    out[0] = '\0';
+    if (!udev_fact(name, "ID_MODEL_FROM_DATABASE", model, sizeof model)) {
+        if (!udev_fact(name, "ID_MODEL", model, sizeof model) || strspn(model, "0123456789abcdefABCDEF") == strlen(model))
+            return; /* nothing, or only the number of the part */
+        g_strdelimit(model, "_", ' ');
+    }
+    udev_fact(name, "ID_VENDOR_FROM_DATABASE", maker, sizeof maker);
+    maker[strcspn(maker, " ,")] = '\0';
+    char *cut = strstr(model, " PCI Express");
+    if (cut)
+        memmove(cut, cut + 12, strlen(cut + 12) + 1);
+    /* the card says what kind of part it is: these last words only repeat it */
+    static const char *const tail[] = {" Controller", " Adapter", " Wireless Transceiver", " Network Connection", " Ethernet"};
+    for (gsize t = 0; t < G_N_ELEMENTS(tail); t++)
+        if (g_str_has_suffix(model, tail[t]) && strlen(model) > strlen(tail[t]))
+            model[strlen(model) - strlen(tail[t])] = '\0';
+    if (maker[0] && g_ascii_strncasecmp(model, maker, strlen(maker)))
+        g_snprintf(out, n, "%s %s", maker, model);
+    else
+        g_strlcpy(out, model, n);
+}
+
 /* Takes out the entries that were not seen on this pass; TRUE when any went. */
 static gboolean drop_unseen(void *array, int *n, size_t size, size_t seen_at)
 {
@@ -786,7 +832,14 @@ static void collect_disks(Model *m, const Config *c, gint64 now, double dt, gboo
                 changed = TRUE;
                 g_strlcpy(d->id, id, sizeof d->id);
                 d->temp = d->pct = -1;
-                rd_str(P("/sys/block/%s/device/model", id), d->model, sizeof d->model);
+                /* the drive itself as udev read it, not the USB box it sits in; the kernel's word when udev has none */
+                char devno[24] = "", name[32];
+                rd_str(P("/sys/block/%s/dev", id), devno, sizeof devno);
+                g_snprintf(name, sizeof name, "b%s", devno);
+                if (devno[0] && udev_fact(name, "ID_MODEL", d->model, sizeof d->model))
+                    g_strdelimit(d->model, "_", ' ');
+                else
+                    rd_str(P("/sys/block/%s/device/model", id), d->model, sizeof d->model);
                 d->removable = rd_num(P("/sys/block/%s/removable", id), 0) > 0;
                 d->rotational = rd_num(P("/sys/block/%s/queue/rotational", id), 0) > 0;
                 char *real = realpath(P("/sys/block/%s", id), NULL);
@@ -945,6 +998,11 @@ static void collect_nets(Model *m, const Config *c, double dt, gboolean rates, g
                                        : exists(P("/sys/class/net/%s/tun_flags", id)) || type == 65534 || !strncmp(id, "wg", 2) ? "vpn"
                                        : strstr(target, "/usb") ? "usb" : type == 1 ? "ethernet" : "other", sizeof n->type);
                     n->software = !target[0];
+                    if (!n->software) {
+                        char name[24];
+                        g_snprintf(name, sizeof name, "n%d", (int)rd_num(P("/sys/class/net/%s/ifindex", id), 0));
+                        udev_model(name, n->model, sizeof n->model);
+                    }
                 } else {
                     n = &m->net[at];
                 }
@@ -1164,6 +1222,13 @@ static void collect_bt(Model *m, double dt, gboolean rates, gboolean detail)
             at = m->n_bt++;
             memset(&m->bt[at], 0, sizeof(Bt));
             g_strlcpy(m->bt[at].id, names[j], sizeof m->bt[at].id);
+            /* the radio is a USB device as a rule: its model is under the device that holds the radio */
+            char devno[24] = "", name[32];
+            if (rd_str(P("/sys/class/bluetooth/%s/device/../dev", names[j]), devno, sizeof devno) ||
+                rd_str(P("/sys/class/bluetooth/%s/device/dev", names[j]), devno, sizeof devno)) {
+                g_snprintf(name, sizeof name, "c%s", devno);
+                udev_model(name, m->bt[at].model, sizeof m->bt[at].model);
+            }
         }
         Bt *b = &m->bt[at];
         gboolean was_on = b->on;
@@ -1471,9 +1536,9 @@ void model_dump(const Model *m, const Config *c, GString *o)
     for (int i = 0; i < m->n_net; i++) {
         const Net *n = &m->net[i];
         g_string_append_printf(o, "network.%s.type=%s\nnetwork.%s.up=%d\nnetwork.%s.rx_bps=%.0f\nnetwork.%s.tx_bps=%.0f\nnetwork.%s.speed=%d\n"
-                               "network.%s.quality=%d\nnetwork.%s.visible=%d\nnetwork.%s.software=%d\n",
+                               "network.%s.quality=%d\nnetwork.%s.visible=%d\nnetwork.%s.software=%d\nnetwork.%s.model=%s\n",
                                n->id, n->type, n->id, n->up, n->id, n->rx_bps, n->id, n->tx_bps, n->id, n->speed, n->id, n->quality,
-                               n->id, model_visible(m, c, K_NET, i), n->id, n->software);
+                               n->id, model_visible(m, c, K_NET, i), n->id, n->software, n->id, n->model);
     }
     for (int i = 0; i < m->n_bat; i++) {
         const Bat *b = &m->bat[i];
@@ -1485,9 +1550,9 @@ void model_dump(const Model *m, const Config *c, GString *o)
     for (int i = 0; i < m->n_periph; i++)
         g_string_append_printf(o, "battery.device%d=%s %.0f\n", i, m->periph[i].name, m->periph[i].pct);
     for (int i = 0; i < m->n_bt; i++)
-        g_string_append_printf(o, "bluetooth.%s.on=%d\nbluetooth.%s.links=%d\nbluetooth.%s.visible=%d\nbluetooth.%s.rx_bps=%.0f\nbluetooth.%s.tx_bps=%.0f\n", m->bt[i].id,
+        g_string_append_printf(o, "bluetooth.%s.on=%d\nbluetooth.%s.links=%d\nbluetooth.%s.visible=%d\nbluetooth.%s.rx_bps=%.0f\nbluetooth.%s.tx_bps=%.0f\nbluetooth.%s.model=%s\n", m->bt[i].id,
                                m->bt[i].on, m->bt[i].id, m->bt[i].links, m->bt[i].id, model_visible(m, c, K_BT, i), m->bt[i].id,
-                               m->bt[i].rx_bps, m->bt[i].id, m->bt[i].tx_bps);
+                               m->bt[i].rx_bps, m->bt[i].id, m->bt[i].tx_bps, m->bt[i].id, m->bt[i].model);
     for (int i = 0; i < m->n_share; i++) {
         const Share *s = &m->share[i];
         g_string_append_printf(o, "share.%d=%s %s %s %s answered=%d sized=%d\n", i, s->path, s->name, s->proto, s->server, s->ok,

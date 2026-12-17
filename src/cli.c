@@ -36,10 +36,12 @@ static void devices(const Model *m, const Config *c)
             } else if (k == K_GPU) {
                 name = m->gpu[i].name;
             } else if (k == K_NET) {
-                g_snprintf(text, sizeof text, "%s (%s%s)", id, m->net[i].type, m->net[i].up ? "" : ", no link");
+                g_snprintf(text, sizeof text, "%s (%s%s%s%s)", id, m->net[i].model, m->net[i].model[0] ? ", " : "", m->net[i].type,
+                           m->net[i].up ? "" : ", no link");
                 name = text;
             } else if (k == K_BT) {
-                g_snprintf(text, sizeof text, "Bluetooth %s%s", id, m->bt[i].on ? "" : " (off)");
+                g_snprintf(text, sizeof text, "%s%s%s%s", m->bt[i].model[0] ? m->bt[i].model : "Bluetooth", m->bt[i].model[0] ? " (" : " ",
+                           id, m->bt[i].model[0] ? (m->bt[i].on ? ")" : ", off)") : (m->bt[i].on ? "" : " (off)"));
                 name = text;
             } else if (k == K_CPU) {
                 name = m->cpu.model;

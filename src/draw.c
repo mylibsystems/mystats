@@ -1041,6 +1041,8 @@ static void card_disk(Card *k, const Model *m, int i)
                 c_row(k, "Last self-test", d->smart.test, NULL, strcmp(d->smart.test, "success") ? &c->warn : NULL);
         }
     }
+    if (d->model[0])
+        c_row(k, "Model", d->model, NULL, NULL);
     g_snprintf(v, sizeof v, "/dev/%s", d->id);
     c_row(k, "Device", v, NULL, NULL);
     if (d->n_mounts) {
@@ -1107,7 +1109,7 @@ static void card_net(Card *k, const Model *m, int i)
         g_snprintf(word, sizeof word, "%d%%", n->quality);
     else if (!n->up)
         g_strlcpy(word, "off", sizeof word);
-    c_header(k, K_NET, n->type, title, n->ssid[0] ? n->ssid : n->id, -1, c->accent, word);
+    c_header(k, K_NET, n->type, title, n->model[0] ? n->model : n->ssid[0] ? n->ssid : n->id, -1, c->accent, word);
     c_chart(k, &n->h_rx, c->accent, &n->h_tx, c->second, 0);
     fmt_rate(v, sizeof v, n->rx_bps, c, TRUE);
     c_row(k, "Download", v, &c->accent, NULL);
@@ -1138,6 +1140,8 @@ static void card_net(Card *k, const Model *m, int i)
         c_row(k, "IPv6", n->ip6, NULL, NULL);
     if (n->mac[0] && strcmp(n->mac, "00:00:00:00:00:00"))
         c_row(k, "MAC", n->mac, NULL, NULL);
+    if (n->model[0])
+        c_row(k, "Model", n->model, NULL, NULL);
     c_row(k, "Interface", n->id, NULL, NULL);
     fmt_bytes(a, sizeof a, (double)n->rx_total, c->byte_base);
     fmt_bytes(b, sizeof b, (double)n->tx_total, c->byte_base);
@@ -1222,7 +1226,7 @@ static void card_bt(Card *k, const Model *m, int i)
         connected += b->info.dev[j].connected;
     connected = MAX(connected, b->links);
     g_snprintf(v, sizeof v, "%d", connected);
-    c_header(k, K_BT, NULL, "Bluetooth", b->info.name[0] ? b->info.name : b->id, -1, c->accent, b->on ? v : "off");
+    c_header(k, K_BT, NULL, "Bluetooth", b->model[0] ? b->model : b->info.name[0] ? b->info.name : b->id, -1, c->accent, b->on ? v : "off");
     if (b->counted) {
         char total[24];
         c_chart(k, &b->h_rx, c->accent, &b->h_tx, c->second, 0);
@@ -1244,6 +1248,10 @@ static void card_bt(Card *k, const Model *m, int i)
         c_row(k, "Searching", "Yes", NULL, NULL);
     if (b->info.address[0])
         c_row(k, "Address", b->info.address, NULL, NULL);
+    if (b->model[0])
+        c_row(k, "Model", b->model, NULL, NULL);
+    if (b->model[0] && b->info.name[0])
+        c_row(k, "Name", b->info.name, NULL, NULL);
     c_row(k, "Adapter", b->id, NULL, NULL);
     if (b->info.n_dev) {
         c_section(k, "DEVICES");

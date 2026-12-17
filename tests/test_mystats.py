@@ -81,6 +81,7 @@ class CollectTest(Machine):
         self.machine()
         d = self.dump()
         self.assertEqual((d["disk.sda.bus"], d["disk.sda.tag"], d["disk.sda.model"]), ("SATA", "HDD", "FAKE HDD 500"))
+        self.assertEqual(d["disk.sdb.model"], "FAKE DRIVE 200")  # the drive in the USB box, not the box
         self.assertEqual((d["disk.sdb.bus"], d["disk.sdb.tag"]), ("USB", "DATA"))
         self.assertEqual(int(d["disk.sda.size"]), 1000000000 * 512)
         # 8192 sectors read and 4096 written in two seconds
@@ -109,6 +110,10 @@ class CollectTest(Machine):
         self.assertEqual((d["network.eth0.type"], d["network.eth0.up"], d["network.eth0.speed"]), ("ethernet", "1", "1000"))
         self.assertEqual((d["network.eth0.rx_bps"], d["network.eth0.tx_bps"]), (str(MB), str(MB // 2)))
         self.assertEqual(d["network.wlan0.type"], "wifi")
+        # the adapter by its own name: the maker's first word, without the words for the slot and the kind of part
+        self.assertEqual(d["network.eth0.model"], "Fakeware FK8111 Gigabit")
+        self.assertEqual(d["network.wlan0.model"], "Fake Air 6000")
+        self.assertEqual(d["network.tun0.model"], "")
         self.assertFalse([k for k in d if k.startswith("network.lo")])
 
     def test_a_network_without_a_link_is_not_shown_until_it_has_one(self):
@@ -163,6 +168,7 @@ class CollectTest(Machine):
         d = self.dump()
         self.assertEqual((d["bluetooth.hci0.on"], d["bluetooth.hci0.links"], d["bluetooth.hci0.visible"]), ("1", "2", "1"))
         self.assertEqual((d["bluetooth.hci0.rx_bps"], d["bluetooth.hci0.tx_bps"]), ("10000", "2000"))
+        self.assertEqual(d["bluetooth.hci0.model"], "Fakeware Blue Radio 4")
         self.tmp.cleanup()
         self.setUp()
         self.machine(first={"bluetooth_off": True})
@@ -261,7 +267,7 @@ class SettingsTest(Machine):
         self.set(devices={"hidden": "disk:sdb"})
         d = self.dump()
         self.assertEqual((d["disk.sda.visible"], d["disk.sdb.visible"]), ("1", "0"))
-        self.assertIn("disk:sdb\tDATA (FAKE STICK, USB)\thidden", self.run_cli("--devices").stdout)
+        self.assertIn("disk:sdb\tDATA (FAKE DRIVE 200, USB)\thidden", self.run_cli("--devices").stdout)
 
     def test_a_kind_that_is_ignored_by_name(self):
         self.machine()

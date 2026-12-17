@@ -1394,6 +1394,7 @@ gboolean collect_merge(Model *m, const Config *c)
         int at = model_find(m, K_BT, got.bt[i]);
         if (at >= 0 && memcmp(&m->bt[at].info, &got.bt_of[i], sizeof(BtInfo))) {
             m->bt[at].info = got.bt_of[i];
+            m->t_tech_bt = 0; /* its hardware rows hold what the service told: read again at once */
             changed = TRUE;
         }
     }
@@ -1763,6 +1764,138 @@ static void tech_gpu(Gpu *g)
     }
 }
 
+/* A PCI device's place and number, and its link: the rows every card on the bus has. */
+static void tech_pci(Facts *t, const char *S, const char *dev, gboolean ask)
+{
+    char a[96] = "", b[64] = "", d[64] = "", path[400];
+    g_snprintf(path, sizeof path, "%s", dev);
+    char *real = realpath(P("%s", path), NULL);
+    const char *slot = real ? strrchr(real, '/') : NULL;
+    int a1, a2, a3, a4; /* a place on the PCI bus reads 0000:05:00.0 */
+    gboolean pci = slot && sscanf(slot + 1, "%x:%x:%x.%x", &a1, &a2, &a3, &a4) == 4;
+    if (pci)
+        fact(t, S, "Slot", 0, "%s", !strncmp(slot + 1, "0000:", 5) ? slot + 6 : slot + 1);
+    free(real);
+    if (!pci)
+        return;
+    rd_str(P("%s/vendor", path), a, sizeof a);
+    rd_str(P("%s/device", path), b, sizeof b);
+    rd_str(P("%s/revision", path), d, sizeof d);
+    if (a[0] && b[0])
+        fact(t, S, "Hardware number", 0, "%s:%s%s%s", !strncmp(a, "0x", 2) ? a + 2 : a, !strncmp(b, "0x", 2) ? b + 2 : b,
+             d[0] ? " rev " : "", !strncmp(d, "0x", 2) ? d + 2 : d);
+    a[0] = '\0';
+    int width = ask ? (int)rd_num(P("%s/current_link_width", path), 0) : 0;
+    if (width > 0 && rd_str(P("%s/current_link_speed", path), a, sizeof a) && a[0] && !strstr(a, "Unknown")) {
+        char *cut = strstr(a, " PCIe");
+        if (cut)
+            *cut = '\0';
+        fact(t, S, "PCIe link", 0, "%s ×%d", a, width);
+    }
+}
+
+static void tech_disk(Disk *d)
+{
+    Facts *t = &d->tech;
+    const char *S = "HARDWARE";
+    char a[96] = "", b[64] = "", name[40], devno[24] = "";
+    t->n = 0;
+    rd_str(P("/sys/block/%s/dev", d->id), devno, sizeof devno);
+    g_snprintf(name, sizeof name, "b%s", devno[0] ? devno : "-");
+    int rpm = udev_fact(name, "ID_ATA_ROTATION_RATE_RPM", a, sizeof a) ? atoi(a) : 0;
+    if (rpm > 0)
+        fact(t, S, "Spins", 0, "%d rpm", rpm);
+    const char *rate = udev_fact(name, "ID_ATA_SATA_SIGNAL_RATE_GEN3", a, sizeof a) ? "6 Gb/s"
+                       : udev_fact(name, "ID_ATA_SATA_SIGNAL_RATE_GEN2", a, sizeof a) ? "3 Gb/s"
+                       : udev_fact(name, "ID_ATA_SATA_SIGNAL_RATE_GEN1", a, sizeof a) ? "1.5 Gb/s" : NULL;
+    if (rate)
+        fact(t, S, "SATA", 0, "%s", rate);
+    if (udev_fact(name, "ID_REVISION", a, sizeof a))
+        fact(t, S, "Firmware", 0, "%s", a);
+    if (udev_fact(name, "ID_PART_TABLE_TYPE", a, sizeof a))
+        fact(t, S, "Table", 0, "%s", !strcmp(a, "dos") ? "MBR" : !strcmp(a, "gpt") ? "GPT" : a);
+    int logical = (int)rd_num(P("/sys/block/%s/queue/logical_block_size", d->id), 0),
+        physical = (int)rd_num(P("/sys/block/%s/queue/physical_block_size", d->id), 0);
+    if (logical > 0 && physical > 0)
+        fact(t, S, "Sector", 0, "%d / %d", logical, physical);
+    a[0] = '\0';
+    if (rd_str(P("/sys/block/%s/queue/write_cache", d->id), a, sizeof a) && a[0])
+        fact(t, S, "Write cache", 0, "%s", !strcmp(a, "write back") ? "On" : "Off");
+    a[0] = '\0';
+    if (rd_str(P("/sys/block/%s/queue/scheduler", d->id), a, sizeof a)) {
+        char *from = strchr(a, '['), *to = from ? strchr(from, ']') : NULL;
+        if (to) {
+            *to = '\0';
+            fact(t, S, "Scheduler", 0, "%s", from + 1);
+        }
+    }
+    if (!d->rotational) {
+        guint64 trim = 0;
+        if (rd_u64(P("/sys/block/%s/queue/discard_max_bytes", d->id), &trim))
+            fact(t, S, "TRIM", 0, "%s", trim ? "Yes" : "No");
+    }
+    if (udev_fact(name, "ID_ATA_FEATURE_SET_APM_ENABLED", a, sizeof a) && atoi(a) > 0 &&
+        udev_fact(name, "ID_ATA_FEATURE_SET_APM_CURRENT_VALUE", a, sizeof a))
+        fact(t, S, "Power saving", 0, "APM %s", a);
+    if (udev_fact(name, "ID_SERIAL_SHORT", a, sizeof a))
+        fact(t, S, "Serial", 0, "%s", a);
+    /* the box a USB disk sits in, by its own name */
+    if (udev_fact(name, "ID_USB_MODEL", a, sizeof a)) {
+        char drv[24] = "";
+        udev_fact(name, "ID_USB_VENDOR", b, sizeof b);
+        udev_fact(name, "ID_USB_DRIVER", drv, sizeof drv);
+        g_strdelimit(a, "_", ' ');
+        g_strdelimit(b, "_", ' ');
+        fact(t, S, "USB box", 0, "%s%s%s%s%s%s", b, b[0] ? " " : "", a, drv[0] ? " (" : "", drv, drv[0] ? ")" : "");
+    }
+}
+
+static void tech_net(Net *n)
+{
+    Facts *t = &n->tech;
+    const char *S = "HARDWARE";
+    char a[96] = "", dev[96];
+    t->n = 0;
+    if (n->software)
+        return;
+    if (link_name(P("/sys/class/net/%s/device/driver", n->id), a, sizeof a, NULL, 0))
+        fact(t, S, "Driver", 0, "%s", a);
+    g_snprintf(dev, sizeof dev, "/sys/class/net/%s/device", n->id);
+    tech_pci(t, S, dev, TRUE);
+    if (n->mtu > 0)
+        fact(t, S, "MTU", 0, "%d", n->mtu);
+    double queue = rd_num(P("/sys/class/net/%s/tx_queue_len", n->id), -1), changes = rd_num(P("/sys/class/net/%s/carrier_changes", n->id), -1);
+    if (queue >= 0)
+        fact(t, S, "Queue", 0, "%.0f", queue);
+    if (changes >= 0)
+        fact(t, S, "Link changes", 0, "%.0f", changes);
+}
+
+static void tech_bt(Bt *b)
+{
+    static const char *const versions[] = {"1.0b", "1.1", "1.2", "2.0", "2.1", "3.0", "4.0", "4.1", "4.2", "5.0", "5.1", "5.2", "5.3", "5.4"};
+    Facts *t = &b->tech;
+    const char *S = "HARDWARE";
+    char a[96] = "", v[24] = "", p[24] = "";
+    t->n = 0;
+    if (b->info.name[0] && b->info.version > 0 && b->info.version < (int)G_N_ELEMENTS(versions))
+        fact(t, S, "Version", 0, "%s", versions[b->info.version]);
+    if (link_name(P("/sys/class/bluetooth/%s/device/driver", b->id), a, sizeof a, NULL, 0))
+        fact(t, S, "Driver", 0, "%s", a);
+    char *real = realpath(P("/sys/class/bluetooth/%s/device", b->id), NULL);
+    if (real && strstr(real, "/usb"))
+        fact(t, S, "Bus", 0, "USB");
+    free(real);
+    rd_str(P("/sys/class/bluetooth/%s/device/../idVendor", b->id), v, sizeof v);
+    rd_str(P("/sys/class/bluetooth/%s/device/../idProduct", b->id), p, sizeof p);
+    if (v[0] && p[0])
+        fact(t, S, "Number", 0, "%s:%s", v, p);
+    if (b->info.name[0]) {
+        fact(t, S, "Pairable", 0, "%s", b->info.pairable ? "Yes" : "No");
+        fact(t, S, "Visible", 0, "%s", b->info.discoverable ? "Yes" : "No");
+    }
+}
+
 void collect(Model *m, const Config *c, CollectMode mode, unsigned focus)
 {
     gint64 now = g_get_monotonic_time();
@@ -1819,6 +1952,30 @@ void collect(Model *m, const Config *c, CollectMode mode, unsigned focus)
     if (OPEN(K_BAT) || due(&m->t_bat, c->battery_every_s, now))
         collect_batteries(m, rates);
     collect_bt(m, dt, rates, OPEN(K_BT));
+    /* the hardware rows of the disks, the networks and the radios: as for the processor, only while their card is open */
+    if (!OPEN(K_DISK) || !c->details)
+        m->t_tech_disk = 0;
+    else if (due(&m->t_tech_disk, c->details_every_s, now))
+        for (int i = 0; i < m->n_disk; i++)
+            tech_disk(&m->disk[i]);
+    if (!OPEN(K_NET) || !c->details)
+        m->t_tech_net = 0;
+    else if (due(&m->t_tech_net, c->details_every_s, now))
+        for (int i = 0; i < m->n_net; i++)
+            tech_net(&m->net[i]);
+    if (!OPEN(K_BT) || !c->details)
+        m->t_tech_bt = 0;
+    else if (due(&m->t_tech_bt, c->details_every_s, now))
+        for (int i = 0; i < m->n_bt; i++)
+            tech_bt(&m->bt[i]);
+    if (!c->details) {
+        for (int i = 0; i < m->n_disk; i++)
+            m->disk[i].tech.n = 0;
+        for (int i = 0; i < m->n_net; i++)
+            m->net[i].tech.n = 0;
+        for (int i = 0; i < m->n_bt; i++)
+            m->bt[i].tech.n = 0;
+    }
     if (top)
         collect_top(m, c, now);
 #undef OPEN
@@ -1927,6 +2084,15 @@ void model_dump(const Model *m, const Config *c, GString *o)
         g_string_append_printf(o, "cpu.tech.%s.%s=%s\n", m->cpu.tech.f[i].section, m->cpu.tech.f[i].label, m->cpu.tech.f[i].value);
     for (int i = 0; i < m->mem.tech.n; i++)
         g_string_append_printf(o, "memory.tech.%s.%s=%s\n", m->mem.tech.f[i].section, m->mem.tech.f[i].label, m->mem.tech.f[i].value);
+#define TECH_OF(word, list, count)                                                                                  \
+    for (int j = 0; j < (count); j++)                                                                              \
+        for (int i = 0; i < (list)[j].tech.n; i++)                                                                 \
+            g_string_append_printf(o, word ".%s.tech.%s.%s=%s\n", (list)[j].id, (list)[j].tech.f[i].section,       \
+                                   (list)[j].tech.f[i].label, (list)[j].tech.f[i].value)
+    TECH_OF("disk", m->disk, m->n_disk);
+    TECH_OF("network", m->net, m->n_net);
+    TECH_OF("bluetooth", m->bt, m->n_bt);
+#undef TECH_OF
     for (int j = 0; j < m->n_gpu; j++)
         for (int i = 0; i < m->gpu[j].tech.n; i++)
             g_string_append_printf(o, "gpu.%s.tech.%s.%s=%s\n", m->gpu[j].id, m->gpu[j].tech.f[i].section, m->gpu[j].tech.f[i].label,

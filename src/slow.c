@@ -135,6 +135,11 @@ static void ask_bluez(GDBusConnection *bus, SlowJob *j)
                 if (g_variant_lookup(props, "Address", "&s", &text))
                     g_strlcpy(own->address, text, sizeof own->address);
                 g_variant_lookup(props, "Discovering", "b", &own->discovering);
+                g_variant_lookup(props, "Pairable", "b", &own->pairable);
+                g_variant_lookup(props, "Discoverable", "b", &own->discoverable);
+                guchar version = 0;
+                if (g_variant_lookup(props, "Version", "y", &version))
+                    own->version = version;
             } else if (!strcmp(interface, "org.bluez.Device1")) {
                 is_device = TRUE;
                 if (g_variant_lookup(props, "Alias", "&s", &text) || g_variant_lookup(props, "Address", "&s", &text))

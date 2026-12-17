@@ -42,7 +42,7 @@ static inline double hist_at(const Hist *h, int k)
 }
 
 /* The technical details of a device: what the system knows of the part, in rows under section titles. */
-#define MAX_FACTS 44
+#define MAX_FACTS 24
 typedef struct {
     char section[20], label[28], value[60];
     signed char tone; /* 0 plain, 1 good, -1 bad, 2 dim */
@@ -100,6 +100,7 @@ typedef struct {
 
 typedef struct {
     char id[32], model[64], label[40], tag[10], bus[8];
+    Facts tech;
     gboolean removable, rotational, seen, primed;
     guint64 size, p_rd, p_wr, p_ticks, rd_total, wr_total, fs_total, fs_used;
     double read_bps, write_bps, util, temp, pct; /* temp, pct < 0 = unknown */
@@ -112,6 +113,7 @@ typedef struct {
 typedef struct {
     char id[24], type[10]; /* ethernet wifi vpn usb other */
     char model[72];        /* the adapter, as the hardware list names it; empty = not known */
+    Facts tech;
     gboolean up, seen, primed;
     gboolean software; /* a VPN or a tunnel: no hardware, so no item of its own; shown on the card of the network in use */
     guint64 p_rx, p_tx, rx_total, tx_total;
@@ -152,13 +154,15 @@ typedef struct {
 /* What the Bluetooth service tells of a radio. */
 typedef struct {
     char name[64], address[20];
-    gboolean discovering;
+    gboolean discovering, pairable, discoverable;
+    int version; /* of the radio's protocol, as the service numbers it; 0 = not told */
     BtDev dev[MAX_BTDEV];
     int n_dev;
 } BtInfo;
 
 typedef struct {
     char id[16], model[72]; /* model: the radio, as the hardware list names it */
+    Facts tech;
     gboolean on, seen;
     int links; /* connections the radio holds now */
     gboolean primed, counted; /* counted: the radio told its byte counters */
@@ -207,7 +211,7 @@ typedef struct {
     Proc top_cpu[MAX_TOP], top_mem[MAX_TOP];
     int n_top;
     GHashTable *proc_prev;
-    gint64 t_prev, t_sens, t_scan, t_mounts, t_bat, t_dtemp, t_gpu, t_top, t_smart, t_shares, t_tech_cpu, t_tech_mem, t_tech_gpu;
+    gint64 t_prev, t_sens, t_scan, t_mounts, t_bat, t_dtemp, t_gpu, t_top, t_smart, t_shares, t_tech_cpu, t_tech_mem, t_tech_gpu, t_tech_disk, t_tech_net, t_tech_bt;
     guint64 tick;
     guint64 rev; /* goes up whenever the model changes: what was laid out for one rev holds for it */
 } Model;

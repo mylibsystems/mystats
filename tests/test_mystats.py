@@ -91,6 +91,14 @@ class CollectTest(Machine):
         self.assertEqual(d["gpu.card0.tech.HARDWARE.PCIe link"], "5.0 GT/s ×16")
         self.assertEqual(d["gpu.card0.tech.DISPLAYS.LVDS-1"], "1366x768")
         self.assertNotIn("gpu.card0.tech.DISPLAYS.HDMI-A-1", d)
+        # a disk: how fast it spins and talks, its firmware, and the USB box it sits in by the box's own name
+        self.assertEqual((d["disk.sdb.tech.HARDWARE.Spins"], d["disk.sdb.tech.HARDWARE.SATA"]), ("7200 rpm", "3 Gb/s"))
+        self.assertEqual((d["disk.sdb.tech.HARDWARE.Firmware"], d["disk.sdb.tech.HARDWARE.Table"]), ("02.01A02", "GPT"))
+        self.assertEqual((d["disk.sdb.tech.HARDWARE.Sector"], d["disk.sdb.tech.HARDWARE.Serial"]), ("512 / 4096", "FK-123"))
+        self.assertEqual(d["disk.sdb.tech.HARDWARE.USB box"], "BOXCO FAKE STICK (uas)")
+        self.assertEqual(d["network.eth0.tech.HARDWARE.MTU"], "1500")
+        self.assertFalse([k for k in d if k.startswith("network.tun0.tech")])  # a VPN has no hardware
+        self.assertEqual((d["bluetooth.hci0.tech.HARDWARE.Bus"], d["bluetooth.hci0.tech.HARDWARE.Number"]), ("USB", "8087:07da"))
         self.tmp.cleanup()
         self.setUp()
         self.machine(first={"patches_off": True}, second={"patches_off": True})

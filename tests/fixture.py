@@ -83,7 +83,11 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
         link(root, "/dev/disk/by-label/DATA", "../../sdb1")
         # what udev knows: the drive inside the USB box, by its own name (the kernel only has the box's)
         write(root, "/sys/devices/pci0000:00/usb1/1-1/host6/block/sdb/dev", "8:16")
-        write(root, "/run/udev/data/b8:16", "S:disk/by-id/x\nE:ID_BUS=ata\nE:ID_MODEL=FAKE_DRIVE_200\nE:ID_USB_MODEL=FAKE_STICK\n")
+        write(root, "/run/udev/data/b8:16", "S:disk/by-id/x\nE:ID_BUS=ata\nE:ID_MODEL=FAKE_DRIVE_200\nE:ID_USB_MODEL=FAKE_STICK\n"
+              "E:ID_USB_VENDOR=BOXCO\nE:ID_USB_DRIVER=uas\nE:ID_ATA_ROTATION_RATE_RPM=7200\nE:ID_ATA_SATA_SIGNAL_RATE_GEN2=1\n"
+              "E:ID_ATA_SATA_SIGNAL_RATE_GEN1=1\nE:ID_REVISION=02.01A02\nE:ID_SERIAL_SHORT=FK-123\nE:ID_PART_TABLE_TYPE=gpt\n")
+        write(root, "/sys/devices/pci0000:00/usb1/1-1/host6/block/sdb/queue/logical_block_size", "512")
+        write(root, "/sys/devices/pci0000:00/usb1/1-1/host6/block/sdb/queue/physical_block_size", "4096")
         os.makedirs(os.path.join(root, "mnt/data"), exist_ok=True)
     write(root, "/sys/block/loop0/size", "4096")
     write(root, "/sys/block/loop0/stat", "1 0 8 0 0 0 0 0 0 0 0")
@@ -191,6 +195,8 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
     os.makedirs(os.path.join(root, "sys/devices/usb1/1-2/1-2:1.0"), exist_ok=True)
     link(root, "/sys/class/bluetooth/hci0/device", "../../../devices/usb1/1-2/1-2:1.0")
     write(root, "/sys/devices/usb1/1-2/dev", "189:5")
+    write(root, "/sys/devices/usb1/1-2/idVendor", "8087")
+    write(root, "/sys/devices/usb1/1-2/idProduct", "07da")
     write(root, "/run/udev/data/c189:5", "E:ID_MODEL=07da\nE:ID_VENDOR_FROM_DATABASE=Fakeware Corp.\nE:ID_MODEL_FROM_DATABASE=Blue Radio 4\n")
     write(root, "/sys/class/bluetooth/hci0/bytes", f"{50000 + 20000 * step} {9000 + 4000 * step}")  # 10000 and 2000 B/s
     for handle in (256, 257):

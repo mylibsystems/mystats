@@ -1335,7 +1335,8 @@ static void card_sensors(Card *k, const Model *m)
 
 static const Facts *facts_of(const Model *m, Kind kind, int i)
 {
-    return kind == K_CPU ? &m->cpu.tech : kind == K_MEM ? &m->mem.tech : kind == K_GPU ? &m->gpu[i].tech : NULL;
+    return kind == K_CPU ? &m->cpu.tech : kind == K_MEM ? &m->mem.tech : kind == K_GPU ? &m->gpu[i].tech
+           : kind == K_DISK ? &m->disk[i].tech : kind == K_NET ? &m->net[i].tech : kind == K_BT ? &m->bt[i].tech : NULL;
 }
 
 /* A fact short enough to share its row with another. */

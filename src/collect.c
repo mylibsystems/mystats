@@ -1700,7 +1700,64 @@ static void tech_mem(Model *m, const Config *c)
     }
 }
 
-static void tech_gpu(Gpu *g)
+#ifndef GPU_CAPS_CMD
+#define GPU_CAPS_CMD "/usr/local/lib/mystats/mystats_gpu_caps.py"
+#endif
+
+/* What the card accelerates: OpenGL, Vulkan, the video it decodes and encodes. The kernel does not tell; the card's
+ * drivers do, and asking them takes a second or two and wakes a card that sleeps. So a helper asks once, when the
+ * card's popup first opens, and keeps the answer in a file (it asks again only after the kernel or the drivers
+ * change); here the file is only read, rows as they are. */
+static void gpu_accel(Gpu *g, gboolean wanted)
+{
+    static char asked[MAX_GPUS][16];
+    char vendor[16] = "", device[16] = "", file[420], line[200];
+    if (!wanted)
+        return;
+    rd_str(P("/sys/class/drm/%s/device/vendor", g->id), vendor, sizeof vendor);
+    rd_str(P("/sys/class/drm/%s/device/device", g->id), device, sizeof device);
+    const char *v = !strncmp(vendor, "0x", 2) ? vendor + 2 : vendor, *d = !strncmp(device, "0x", 2) ? device + 2 : device;
+    if (!v[0] || !d[0])
+        return;
+    if (root[0])
+        g_snprintf(file, sizeof file, "%s/cache/mystats/gpu-%s-%s.caps", root, v, d);
+    else
+        g_snprintf(file, sizeof file, "%s/mystats/gpu-%s-%s.caps", g_get_user_cache_dir(), v, d);
+    /* once for each card while this program runs; never in a test's made-up machine */
+    gboolean sent = FALSE;
+    int free_slot = -1;
+    for (int i = 0; i < MAX_GPUS; i++) {
+        sent |= !strcmp(asked[i], g->id);
+        if (!asked[i][0] && free_slot < 0)
+            free_slot = i;
+    }
+    if (!sent && !root[0] && free_slot >= 0) {
+        g_strlcpy(asked[free_slot], g->id, sizeof asked[0]);
+        const char *cmd = g_getenv("MYSTATS_GPU_CAPS");
+        char *real = realpath(P("/sys/class/drm/%s/device", g->id), NULL);
+        const char *slot = real ? strrchr(real, '/') : NULL;
+        if (slot && g_file_test(cmd ? cmd : GPU_CAPS_CMD, G_FILE_TEST_EXISTS)) {
+            char *argv[] = {"python3", (char *)(cmd ? cmd : GPU_CAPS_CMD), (char *)slot + 1, (char *)v, (char *)d, g->driver, file, NULL};
+            g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                          NULL, NULL, NULL, NULL);
+        }
+        free(real);
+    }
+    FILE *f = fopen(file, "r");
+    if (!f)
+        return;
+    while (fgets(line, sizeof line, f)) {
+        char *eq = strchr(line, '=');
+        line[strcspn(line, "\n")] = '\0';
+        if (line[0] == '#' || !eq || eq == line || !eq[1])
+            continue;
+        *eq = '\0';
+        fact(&g->tech, "ACCELERATION", line, strcmp(eq + 1, "not supported") ? 0 : 2, "%s", eq + 1);
+    }
+    fclose(f);
+}
+
+static void tech_gpu(Gpu *g, gboolean accel)
 {
     Facts *t = &g->tech;
     const char *S = "HARDWARE";
@@ -1723,8 +1780,10 @@ static void tech_gpu(Gpu *g)
     a[0] = '\0';
     if (rd_str(P("/sys/class/drm/%s/device/power_state", g->id), a, sizeof a) && a[0])
         fact(t, S, "Power state", 0, "%s%s", a, !strcmp(a, "D0") ? ", running" : !strncmp(a, "D3", 2) ? ", powered down" : "");
-    if (g->asleep)
+    if (g->asleep) {
+        gpu_accel(g, accel);
         return; /* a card that sleeps is not asked: a question would wake it */
+    }
     a[0] = '\0';
     int width = (int)rd_num(P("/sys/class/drm/%s/device/current_link_width", g->id), 0);
     if (rd_str(P("/sys/class/drm/%s/device/current_link_speed", g->id), a, sizeof a) && a[0] && !strstr(a, "Unknown") && width > 0) {
@@ -1763,6 +1822,7 @@ static void tech_gpu(Gpu *g)
         rd_str(P("/sys/class/drm/%s/enabled", outs[i]), on, sizeof on);
         fact(t, "DISPLAYS", outs[i] + own + 1, 0, "%s%s", mode[0] ? mode : "connected", !strcmp(on, "disabled") ? ", off" : "");
     }
+    gpu_accel(g, accel);
 }
 
 /* A PCI device's place and number, and its link: the rows every card on the bus has. */
@@ -1940,7 +2000,7 @@ void collect(Model *m, const Config *c, CollectMode mode, unsigned focus)
         m->t_tech_gpu = 0;
     else if (due(&m->t_tech_gpu, c->details_every_s, now))
         for (int i = 0; i < m->n_gpu; i++)
-            tech_gpu(&m->gpu[i]);
+            tech_gpu(&m->gpu[i], c->acceleration);
     for (int i = 0; i < m->n_gpu && !c->details; i++)
         m->gpu[i].tech.n = 0;
     collect_disks(m, c, now, dt, rates, OPEN(K_DISK));

@@ -58,6 +58,7 @@ PAGES = [
             ("general", "byte_base", "A kilobyte is, bytes", "1024 as disks and memory are sold by Linux tools, 1000 as on the box.", "combo", ["1024", "1000"]),
             ("general", "details", "Show the technical details", "More rows at the end of a card: the processor's cores, caches and security patches, the memory modules, the displays, a disk's speed, firmware and serial, an adapter's driver and slot.", "switch", None),
             ("general", "details_every_s", "Technical details read every, seconds", "Only while their popup is open; nothing is read while it is closed.", "spin", (2, 3600)),
+            ("general", "acceleration", "Show what the graphics card accelerates", "OpenGL, Vulkan, the video it decodes and encodes. Its drivers are asked once (glxinfo, vulkaninfo, vainfo, those that are installed), which wakes a sleeping second card for a moment; then the answer is kept until the kernel or the drivers change.", "switch", None),
         ]),
         ("Look", [
             ("general", "theme", "Popup colours", "auto follows the panel: a dark panel gets a dark popup.", "combo", ["auto", "dark", "light"]),

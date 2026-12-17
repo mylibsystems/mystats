@@ -14,7 +14,7 @@ VERSION = $(shell sed -n 's/^\#define MYSTATS_VERSION "\(.*\)"/\1/p' src/version
 ARCH = $(shell uname -m)
 BUNDLE = mystats-$(VERSION)-linux-$(ARCH)
 CFLAGS ?= -Os
-FLAGS = $(CFLAGS) -Wall -Wextra -Wno-unused-parameter -Isrc -DSETTINGS_CMD='"$(PREFIX)/bin/mystats-settings"'
+FLAGS = $(CFLAGS) -Wall -Wextra -Wno-unused-parameter -Isrc -DSETTINGS_CMD='"$(PREFIX)/bin/mystats-settings"' -DGPU_CAPS_CMD='"$(PREFIX)/lib/mystats/mystats_gpu_caps.py"'
 CORE = src/collect.c src/config.c src/draw.c src/slow.c
 HEADERS = $(wildcard src/*.h)
 PREVIEW ?= $(HOME)/.cache/mystats/preview

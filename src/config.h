@@ -17,6 +17,7 @@ typedef struct {
     int interval_s, history, byte_base;
     gboolean details;    /* the technical details at the end of the card of the processor, graphics and memory */
     int details_every_s; /* read again this often while their popup is open */
+    gboolean acceleration; /* the graphics card's drivers are asked, once, what they accelerate */
     char theme[8], popup[10], font[64];
     Kind order[K_COUNT];
     int n_order;

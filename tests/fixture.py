@@ -23,6 +23,9 @@ def link(root, path, target):
 
 
 def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, bluetooth_off=False, patches_off=False):
+    # what the card accelerates, as the helper keeps it
+    write(root, "/cache/mystats/gpu-1002-1234.caps", "# 1|test|0\nOpenGL=4.6\nOpenGL ES=3.1\nVulkan=not supported\n"
+          "Video decoding=H.264, MPEG-2, VC-1\nVideo encoding=not supported\nbroken line\n=no label\n")
     step = 1 if later else 0
     # two cores; between the samples: core 0 half busy, core 1 idle
     #                 user nice system idle iowait irq softirq steal

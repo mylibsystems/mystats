@@ -112,6 +112,36 @@ class CollectTest(Machine):
         self.assertNotIn("gpu.card0.tech.HARDWARE.PCIe link", d)
         self.assertNotIn("gpu.card0.tech.DISPLAYS.LVDS-1", d)
 
+    def test_what_the_graphics_card_accelerates(self):
+        # the answer its drivers gave once is kept in a file; the card shows the rows as they are
+        self.machine()
+        d = self.dump()
+        self.assertEqual((d["gpu.card0.tech.ACCELERATION.OpenGL"], d["gpu.card0.tech.ACCELERATION.OpenGL ES"]), ("4.6", "3.1"))
+        self.assertEqual(d["gpu.card0.tech.ACCELERATION.Vulkan"], "not supported")
+        self.assertEqual(d["gpu.card0.tech.ACCELERATION.Video decoding"], "H.264, MPEG-2, VC-1")
+        self.assertEqual(d["gpu.card0.tech.ACCELERATION.Video encoding"], "not supported")
+        self.assertEqual(len([k for k in d if k.startswith("gpu.card0.tech.ACCELERATION.")]), 5)   # a broken line is no row
+        keys = [k for k in d if k.startswith("gpu.card0.tech.")]
+        self.assertGreater(keys.index("gpu.card0.tech.ACCELERATION.OpenGL"), keys.index("gpu.card0.tech.DISPLAYS.LVDS-1"))
+        self.tmp.cleanup()
+        self.setUp()
+        # a card that sleeps still tells it: the file is read, the card is not asked
+        self.machine(first={"gpu_asleep": True}, second={"gpu_asleep": True})
+        d = self.dump()
+        self.assertEqual(d["gpu.card0.tech.ACCELERATION.OpenGL"], "4.6")
+        self.assertNotIn("gpu.card0.tech.DISPLAYS.LVDS-1", d)
+        # a card nobody has asked yet has no such rows; the switch takes them away
+        os.remove(os.path.join(self.first, "cache/mystats/gpu-1002-1234.caps"))
+        os.remove(os.path.join(self.second, "cache/mystats/gpu-1002-1234.caps"))
+        self.assertFalse([k for k in self.dump() if ".ACCELERATION." in k])
+        self.tmp.cleanup()
+        self.setUp()
+        self.machine()
+        self.set(general={"acceleration": "false"})
+        d = self.dump()
+        self.assertFalse([k for k in d if ".ACCELERATION." in k])
+        self.assertEqual(d["gpu.card0.tech.HARDWARE.Role"], "Main card")
+
     def test_the_memory(self):
         self.machine()
         d = self.dump()

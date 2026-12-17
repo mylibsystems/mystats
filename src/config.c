@@ -18,6 +18,7 @@ const ConfigDefault CONFIG_DEFAULTS[] = {
     {"general", "byte_base", "1024"},
     {"general", "details", "true"},
     {"general", "details_every_s", "10"},
+    {"general", "acceleration", "true"},
     {"panel", "max_width_percent", "35"},
     {"panel", "spacing_px", "10"},
     {"panel", "chart_width_px", "34"},
@@ -137,6 +138,7 @@ void config_load(Config *c, const char *path)
     }
     c->autostart = flag("general", "autostart");
     c->details = flag("general", "details");
+    c->acceleration = flag("general", "acceleration");
     c->details_every_s = num("general", "details_every_s", 2, 3600);
     c->interval_s = num("general", "interval_s", 1, 60);
     c->history = num("general", "history", 10, HIST_MAX);

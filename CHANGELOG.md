@@ -1,3 +1,9 @@
+## v0.9.0 (2026-12-17)
+
+### Feat
+
+- the battery card tells its capacity now and when new, in Wh and mAh, the wear, the cycles and what the battery says of itself
+
 ## v0.8.0 (2026-12-17)
 
 ### Feat

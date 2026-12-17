@@ -1,3 +1,9 @@
+## v0.13.2 (2026-12-17)
+
+### Fix
+
+- settings are chosen from lists (sensor, font, never-shown devices), no bare text fields; the panel shows the hottest sensor by default
+
 ## v0.13.1 (2026-12-17)
 
 ### Fix

@@ -1,3 +1,9 @@
+## v0.7.1 (2026-12-17)
+
+### Fix
+
+- each network mount has its own row under its server, nothing is guessed about which share a disk
+
 ## v0.7.0 (2026-12-16)
 
 ### Feat

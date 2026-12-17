@@ -56,7 +56,7 @@ PAGES = [
             ("general", "interval_s", "Update every, seconds", "How often everything is read and drawn again. 1 is the liveliest, 2 costs half.", "spin", (1, 60)),
             ("general", "history", "Points in a chart", "How far back the line charts look: points times the update interval.", "spin", (10, 240)),
             ("general", "byte_base", "A kilobyte is, bytes", "1024 as disks and memory are sold by Linux tools, 1000 as on the box.", "combo", ["1024", "1000"]),
-            ("general", "details", "Show the technical details", "A second card beside the processor, the graphics and the memory: cores, caches, speed range, the security patches of the processor, the memory modules, the displays.", "switch", None),
+            ("general", "details", "Show the technical details", "A second column in the card of the processor, the graphics and the memory: cores, caches, speed range, the security patches of the processor, the memory modules, the displays.", "switch", None),
             ("general", "details_every_s", "Technical details read every, seconds", "Only while their popup is open; nothing is read while it is closed.", "spin", (2, 3600)),
         ]),
         ("Look", [

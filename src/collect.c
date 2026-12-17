@@ -1520,20 +1520,21 @@ static void tech_cpu(Model *m)
         fact(t, S, "Cores", 0, "%d cores, %d threads", cores, m->cpu.cores);
     double lo = rd_num(P("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_min_freq"), 0) / 1e6,
            hi = rd_num(P("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"), 0) / 1e6;
-    if (hi > 0)
-        fact(t, S, "Speed range", 0, "%.2f – %.2f GHz", lo, hi);
     double no_turbo = rd_num(P("/sys/devices/system/cpu/intel_pstate/no_turbo"), -1),
            boost = rd_num(P("/sys/devices/system/cpu/cpufreq/boost"), -1);
-    if (no_turbo >= 0 || boost >= 0)
-        fact(t, S, "Turbo boost", 0, "%s", (no_turbo >= 0 ? no_turbo == 0 : boost > 0) ? "On" : "Off");
+    if (hi > 0)
+        fact(t, S, "Speed range", 0, "%.2f – %.2f GHz%s", lo, hi, no_turbo < 0 && boost < 0 ? ""
+             : (no_turbo >= 0 ? no_turbo == 0 : boost > 0) ? ", turbo on" : ", turbo off");
     a[0] = b[0] = '\0';
     rd_str(P("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"), a, sizeof a);
     rd_str(P("/sys/devices/system/cpu/cpu0/cpufreq/scaling_driver"), b, sizeof b);
     if (a[0])
         fact(t, S, "Speed control", 0, "%s%s%s%s", a, b[0] ? " (" : "", b, b[0] ? ")" : "");
     a[0] = '\0';
-    if (rd_str(P("/sys/devices/system/cpu/smt/control"), a, sizeof a) && strncmp(a, "not", 3))
-        fact(t, S, "Two threads a core", 0, "%s", rd_num(P("/sys/devices/system/cpu/smt/active"), 0) > 0 ? "On" : "Off");
+    /* two threads a core: told only when switched off, the count of threads says it otherwise */
+    if (rd_str(P("/sys/devices/system/cpu/smt/control"), a, sizeof a) && strncmp(a, "not", 3) &&
+        rd_num(P("/sys/devices/system/cpu/smt/active"), 1) <= 0)
+        fact(t, S, "Two threads a core", 0, "Off");
     GString *line = g_string_new(NULL);
     for (int i = 0; i < 6; i++) {
         char type[24] = "", size[16] = "";
@@ -1602,8 +1603,7 @@ static void tech_cpu(Model *m)
             open++;
             fact(t, S, weakness(names[i], nice, sizeof nice), -1, "%s%s", *why ? "Open: " : "Open", why);
         } else if (strstr(v, "Mitigation")) {
-            patched++;
-            fact(t, S, weakness(names[i], nice, sizeof nice), 0, "Patched");
+            patched++; /* counted, not listed: only what is open gets a row */
         } else {
             fact(t, S, weakness(names[i], nice, sizeof nice), 2, "%s", v);
         }

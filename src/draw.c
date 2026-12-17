@@ -1338,15 +1338,13 @@ static const Facts *facts_of(const Model *m, Kind kind, int i)
     return kind == K_CPU ? &m->cpu.tech : kind == K_MEM ? &m->mem.tech : kind == K_GPU ? &m->gpu[i].tech : NULL;
 }
 
-/* The technical details of a device: a card of its own beside the device's, so neither grows past the screen. */
+/* The technical details of a device: the second column of its own card, so the card never grows past the screen. */
 static void card_tech(Card *k, const Model *m, Kind kind, int i)
 {
     const Facts *t = facts_of(m, kind, i);
     const Config *c = k->c;
     const char *section = "";
-    c_header(k, kind, NULL, kind == K_CPU ? "CPU details" : kind == K_MEM ? "Memory details" : "Graphics details",
-             kind == K_CPU ? m->cpu.model : kind == K_MEM ? "Modules and system" : m->gpu[i].name, -1, c->accent, NULL);
-    k->y -= 8;
+    k->y -= 5;
     for (int j = 0; t && j < t->n; j++) {
         const Fact *f = &t->f[j];
         if (strcmp(section, f->section)) {
@@ -1357,14 +1355,17 @@ static void card_tech(Card *k, const Model *m, Kind kind, int i)
     }
 }
 
-/* Draws the inside of one card at x, y; returns its height. */
+/* Draws the inside of one card at x, y; returns its height. With `tech` the card is two columns wide: the device
+ * on the left, its technical details on the right, a hairline between them. */
 static double card(cairo_t *cr, const Model *m, const Config *c, const Pal *p, Kind kind, int i, gboolean tech, double x, double y,
                    double w, gboolean with_gear, Rect *gear_rect)
 {
     Card k = {cr, c, *p, x + CARD_PAD, y + CARD_PAD, w - 2 * CARD_PAD, with_gear, gear_rect};
+    double right = 0;
     if (tech) {
-        card_tech(&k, m, kind, i);
-        return k.y - y + CARD_PAD - 4;
+        Card d = {cr, c, *p, x + w + CARD_PAD, y + CARD_PAD, w - 2 * CARD_PAD, FALSE, NULL};
+        card_tech(&d, m, kind, i);
+        right = d.y - y + CARD_PAD - 4;
     }
     switch (kind) {
     case K_CPU: card_cpu(&k, m); break;
@@ -1376,7 +1377,13 @@ static double card(cairo_t *cr, const Model *m, const Config *c, const Pal *p, K
     case K_BT: card_bt(&k, m, i); break;
     default: card_sensors(&k, m); break;
     }
-    return k.y - y + CARD_PAD - 4;
+    double h = MAX(k.y - y + CARD_PAD - 4, right);
+    if (tech) {
+        cairo_rectangle(cr, floor(x + w), y + CARD_PAD, 1, h - 2 * CARD_PAD);
+        src(cr, p->faint);
+        cairo_fill(cr);
+    }
+    return h;
 }
 
 void draw_popup(cairo_t *cr, const Model *m, const Config *c, gboolean dark, int kind, const char *id, double max_h,
@@ -1410,19 +1417,12 @@ void draw_popup(cairo_t *cr, const Model *m, const Config *c, gboolean dark, int
             for (int i = 0, count = model_count(m, k); i < count && n < MAX_ITEMS; i++) {
                 gboolean clicked = (int)k == kind && id && !strcmp(model_id(m, k, i), id);
                 if (model_visible(m, c, k, i) && clicked == (pass == 0) && (clicked || !alone)) {
+                    const Facts *t = facts_of(m, k, i);
                     cards[n].kind = k;
                     cards[n].i = i;
-                    cards[n].tech = FALSE;
-                    cards[n].h = card(draw_scratch(), m, c, &p, k, i, FALSE, 0, 0, c->card_w, n == 0, NULL);
+                    cards[n].tech = t && t->n; /* with its technical details: the same card, two columns wide */
+                    cards[n].h = card(draw_scratch(), m, c, &p, k, i, cards[n].tech, 0, 0, c->card_w, n == 0, NULL);
                     n++;
-                    const Facts *t = facts_of(m, k, i);
-                    if (t && t->n && n < MAX_ITEMS) { /* its technical details, a card of their own right after it */
-                        cards[n].kind = k;
-                        cards[n].i = i;
-                        cards[n].tech = TRUE;
-                        cards[n].h = card(draw_scratch(), m, c, &p, k, i, TRUE, 0, 0, c->card_w, FALSE, NULL);
-                        n++;
-                    }
                 }
             }
         }
@@ -1431,14 +1431,16 @@ void draw_popup(cairo_t *cr, const Model *m, const Config *c, gboolean dark, int
     of_kind = kind;
     g_strlcpy(of_id, id ? id : "", sizeof of_id);
     /* flow: fill a column, start the next one when a card no longer fits under the last */
-    double x = 0, y = 0, width = 0, height = 0;
+    double x = 0, y = 0, width = 0, height = 0, column = 0;
     for (int j = 0; j < n; j++) {
+        double w = cards[j].tech ? 2 * c->card_w : c->card_w;
         if (y > 0 && y + cards[j].h > max_h) {
-            x += c->card_w + CARD_GAP;
-            y = 0;
+            x += column + CARD_GAP;
+            y = column = 0;
         }
+        column = MAX(column, w);
         if (cr) {
-            rounded(cr, x + 0.5, y + 0.5, c->card_w - 1, cards[j].h - 1, CARD_RADIUS);
+            rounded(cr, x + 0.5, y + 0.5, w - 1, cards[j].h - 1, CARD_RADIUS);
             src(cr, p.bg);
             cairo_fill_preserve(cr);
             src(cr, p.border);
@@ -1446,7 +1448,7 @@ void draw_popup(cairo_t *cr, const Model *m, const Config *c, gboolean dark, int
             cairo_stroke(cr);
             card(cr, m, c, &p, cards[j].kind, cards[j].i, cards[j].tech, x, y, c->card_w, j == 0, gear_rect);
         }
-        width = x + c->card_w;
+        width = MAX(width, x + w);
         height = MAX(height, y + cards[j].h);
         y += cards[j].h + CARD_GAP;
     }

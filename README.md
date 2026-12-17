@@ -87,7 +87,7 @@ whenever it changes. `mystats --defaults` prints every key with its default.
 
 | Section | Keys |
 |---|---|
-| `general` | `autostart` (Launch at login, true; false keeps it off the panel after a login until `mystats --show` or MyStats in the applications menu starts it), `interval_s` (2), `history` (points in a chart, 60), `details` (true: a card of technical details beside the processor, the graphics and the memory), `details_every_s` (10, read only while their popup is open), `theme` (auto, dark, light), `popup` (device, kind, combined), `order` (the kinds from left to right), `font`, `byte_base` (1024, 1000) |
+| `general` | `autostart` (Launch at login, true; false keeps it off the panel after a login until `mystats --show` or MyStats in the applications menu starts it), `interval_s` (2), `history` (points in a chart, 60), `details` (true: the card of the processor, the graphics and the memory has a second column of technical details), `details_every_s` (10, read only while their popup is open), `theme` (auto, dark, light), `popup` (device, kind, combined), `order` (the kinds from left to right), `font`, `byte_base` (1024, 1000) |
 | `panel` | `max_width_percent` (35), `spacing_px`, `chart_width_px`, `bar_width_px`, `label_size_percent`, `value_size_percent` |
 | `popup` | `card_width_px` (300), `chart_height_px`, `top_processes` (5) |
 | `cpu`, `gpu`, `memory`, `disk`, `network`, `bluetooth`, `battery`, `sensors` | `enabled`, `widgets` (in the order drawn: `icon`, `label`, `mini`, `line_chart`, `bar_chart`, `pie_chart`, `speed`, `battery`) |

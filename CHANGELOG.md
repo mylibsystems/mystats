@@ -1,3 +1,9 @@
+## v0.10.2 (2026-12-17)
+
+### Fix
+
+- the technical details are the last rows of the one card, one column, short values two to a row
+
 ## v0.10.1 (2026-12-17)
 
 ### Fix

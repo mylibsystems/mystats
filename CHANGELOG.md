@@ -1,3 +1,9 @@
+## v0.11.0 (2026-12-17)
+
+### Feat
+
+- hardware rows on the cards of the disks, the networks and Bluetooth: rpm, SATA speed, firmware, serial, the USB box, driver, slot, link
+
 ## v0.10.2 (2026-12-17)
 
 ### Fix

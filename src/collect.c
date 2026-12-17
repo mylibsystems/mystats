@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
+#include <linux/videodev2.h>
 #include <linux/wireless.h>
 #include <netinet/in.h>
 #include <stdarg.h>
@@ -510,33 +511,28 @@ static void sensors_summary(Model *m, const Config *c)
 
 /* ------------------------------------------------------------------ graphics */
 
-static void pci_name(const char *vendor, const char *device, char *out, gsize n)
+/* The name of a part in the list of its bus (pci.ids, usb.ids), by the four hex digits of its maker and its own. */
+static void ids_name(const char *list, const char *vendor, const char *device, char *out, gsize n, char *maker, gsize maker_n)
 {
-    const char *files[] = {"/usr/share/misc/pci.ids", "/usr/share/hwdata/pci.ids"};
     char *data = NULL;
     out[0] = '\0';
-    for (int f = 0; f < 2 && !data; f++)
-        if (!g_file_get_contents(P("%s", files[f]), &data, NULL, NULL))
-            data = NULL;
-    if (!data || strlen(vendor) < 6 || strlen(device) < 6)
-        goto out;
+    if (maker)
+        maker[0] = '\0';
+    if (!g_file_get_contents(P("/usr/share/misc/%s", list), &data, NULL, NULL) &&
+        !g_file_get_contents(P("/usr/share/hwdata/%s", list), &data, NULL, NULL))
+        return;
     gboolean in = FALSE;
     for (char *p = data; p && *p;) {
         char *next = strchr(p, '\n');
         if (!in) {
-            in = !g_ascii_strncasecmp(p, vendor + 2, 4) && p[4] == ' ';
+            in = !g_ascii_strncasecmp(p, vendor, 4) && p[4] == ' ';
+            if (in && maker)
+                g_strlcpy(maker, p + 6, MIN(maker_n, strcspn(p + 6, " ,\n") + 1));
         } else if (p[0] == '\t' && p[1] != '\t') {
-            if (!g_ascii_strncasecmp(p + 1, device + 2, 4)) {
-                char *name = p + 5;
+            if (!g_ascii_strncasecmp(p + 1, device, 4)) {
                 if (next)
                     *next = '\0';
-                /* "Thames [Radeon HD 7550M/7570M/7650M]" -> "Radeon HD 7550M/7570M/7650M" */
-                char *open = strrchr(name, '['), *close = strrchr(name, ']');
-                if (open && close && close > open) {
-                    *close = '\0';
-                    name = open + 1;
-                }
-                g_strlcpy(out, g_strstrip(name), n);
+                g_strlcpy(out, g_strstrip(p + 5), n);
                 break;
             }
         } else if (p[0] != '\t' && p[0] != '#' && p[0] != '\n') {
@@ -544,8 +540,23 @@ static void pci_name(const char *vendor, const char *device, char *out, gsize n)
         }
         p = next ? next + 1 : NULL;
     }
-out:
     g_free(data);
+}
+
+static void pci_name(const char *vendor, const char *device, char *out, gsize n)
+{
+    char name[128];
+    out[0] = '\0';
+    if (strlen(vendor) < 6 || strlen(device) < 6)
+        return;
+    ids_name("pci.ids", vendor + 2, device + 2, name, sizeof name, NULL, 0);
+    /* "Thames [Radeon HD 7550M/7570M/7650M]" -> "Radeon HD 7550M/7570M/7650M" */
+    char *part = name, *open = strrchr(name, '['), *close = strrchr(name, ']');
+    if (open && close && close > open) {
+        *close = '\0';
+        part = open + 1;
+    }
+    g_strlcpy(out, g_strstrip(part), n);
 }
 
 static void collect_gpu(Model *m, const Config *c, gint64 now, double dt, gboolean rates)
@@ -1959,6 +1970,511 @@ static void tech_bt(Bt *b)
     }
 }
 
+/* ------------------------------------------------------------------ USB, cameras, keyboards, pointing devices */
+
+/* A device's name without what its maker left in it: "HP HD Webcam [Fixed]", "... EP0 Product string". */
+static void tidy_name(char *name)
+{
+    static const char *const junk[] = {" EP0 Product string", " Product string", "SynPS/2 "};
+    char *open = strchr(name, '[');
+    if (open && open > name)
+        *open = '\0';
+    for (gsize i = 0; i < G_N_ELEMENTS(junk); i++) {
+        char *at = strstr(name, junk[i]);
+        if (at)
+            memmove(at, at + strlen(junk[i]), strlen(at + strlen(junk[i])) + 1);
+    }
+    g_strstrip(name);
+}
+
+/* "USB 2.0, 480 Mb/s" of a USB device's folder. */
+static void usb_link(const char *base, char *out, gsize n)
+{
+    char version[12] = "";
+    double speed = rd_num(P("%s/speed", base), 0);
+    rd_str(P("%s/version", base), version, sizeof version);
+    double v = g_ascii_strtod(version, NULL);
+    int at = v > 0 ? g_snprintf(out, n, "USB %.1f", v) : 0;
+    if (speed >= 1000)
+        g_snprintf(out + at, n - (gsize)at, "%s%g Gb/s", at ? ", " : "", speed / 1000);
+    else if (speed > 0)
+        g_snprintf(out + at, n - (gsize)at, "%s%g Mb/s", at ? ", " : "", speed);
+    else if (!at)
+        out[0] = '\0';
+}
+
+/* What one interface of a USB device is for, by its class and its driver; NULL = it does not say. */
+static const char *usb_class(int cls, int sub, int proto, const char *driver, gboolean net)
+{
+    static const struct { const char *driver, *what; } D[] = {
+        {"xpad", "Game controller"}, {"usblp", "Printer"}, {"snd-usb-audio", "Audio"}, {"btusb", "Bluetooth"}, {"wacom", "Drawing tablet"},
+        {"usbtouchscreen", "Touchscreen"}, {"ftdi_sio", "Serial adapter"}, {"cp210x", "Serial adapter"}, {"ch341", "Serial adapter"},
+        {"pl2303", "Serial adapter"}, {"rtsx_usb", "Card reader"}, {"ums-realtek", "Card reader"}, {"uvcvideo", "Camera"},
+        {"ipheth", "Phone"}, {"usbtmc", "Measuring instrument"}, {"dvb_usb", "TV receiver"}, {"rtl2832u", "TV receiver"}};
+    if (net)
+        return cls == 0xe0 || cls == 0xef ? "Network (phone)" : "Network adapter";
+    for (gsize i = 0; i < G_N_ELEMENTS(D); i++)
+        if (!strncmp(driver, D[i].driver, strlen(D[i].driver)))
+            return D[i].what;
+    switch (cls) {
+    case 0x01: return "Audio";
+    case 0x02: return sub == 0x06 || sub == 0x0d ? "Network adapter" : "Modem or serial";
+    case 0x06: return "Camera or phone";
+    case 0x07: return "Printer";
+    case 0x08: return "Storage";
+    case 0x09: return "Hub";
+    case 0x0b: return "Smart card reader";
+    case 0x0e: return "Camera";
+    case 0x10: return "Audio and video";
+    case 0xdc: return "Diagnostics";
+    case 0xe0: return sub == 1 && proto == 1 ? "Bluetooth" : sub == 1 && proto == 3 ? "Network (phone)" : "Wireless";
+    case 0xfe: return sub == 1 ? "Firmware update" : sub == 2 ? "Infrared" : sub == 3 ? "Measuring instrument" : NULL;
+    default: return NULL;
+    }
+}
+
+static gboolean has_word(const char *text, const char *const *words)
+{
+    for (; *words; words++) {
+        const char *at = text;
+        gsize len = strlen(*words);
+        for (; *at; at++)
+            if (!g_ascii_strncasecmp(at, *words, len))
+                return TRUE;
+    }
+    return FALSE;
+}
+
+static int rd_hex(const char *path)
+{
+    return slurp(path) > 0 ? (int)g_ascii_strtoull(buf, NULL, 16) : 0;
+}
+
+/* What a USB device is and which driver serves it: asked of each of its interfaces, the first that says wins. */
+static void usb_kind(const char *base, const char *port, UsbDev *u)
+{
+    static const char *const receiver[] = {"receiver", "dongle", NULL}, *const pad[] = {"gamepad", "controller", "joystick", NULL};
+    static const char *const reader[] = {"reader", NULL}, *const phone[] = {"iphone", "ipad", "android", "pixel", "galaxy", "mtp", NULL};
+    static const char *const prints[] = {"138a", "27c6", "08ff", "147e", "1c7a", "06cb", NULL}; /* makers of fingerprint readers */
+    const char *what = NULL;
+    gboolean keys = FALSE, mouse = FALSE, hid = FALSE;
+    int config = (int)rd_num(P("%s/bConfigurationValue", base), 1), n = (int)rd_num(P("%s/bNumInterfaces", base), 1);
+    for (int i = 0; i < MIN(n, 8); i++) {
+        char face[400], driver[sizeof u->driver] = "";
+        g_snprintf(face, sizeof face, "%s/%s:%d.%d", base, port, config, i);
+        int cls = rd_hex(P("%s/bInterfaceClass", face));
+        link_name(P("%s/driver", face), driver, sizeof driver, NULL, 0);
+        if (driver[0] && !u->driver[0])
+            g_strlcpy(u->driver, driver, sizeof u->driver);
+        if (cls == 0x03) {
+            int proto = rd_hex(P("%s/bInterfaceProtocol", face));
+            hid = TRUE;
+            keys |= proto == 1;
+            mouse |= proto == 2;
+        }
+        if (!what)
+            what = usb_class(cls, rd_hex(P("%s/bInterfaceSubClass", face)), rd_hex(P("%s/bInterfaceProtocol", face)), driver,
+                             exists(P("%s/net", face)));
+    }
+    if (!what && hid)
+        what = has_word(u->name, receiver) ? "Wireless receiver" : has_word(u->name, pad) ? "Game controller"
+               : keys && mouse ? "Keyboard and mouse" : keys ? "Keyboard" : mouse ? "Mouse" : "Input device";
+    if (what && !strcmp(what, "Storage") && has_word(u->name, reader))
+        what = "Card reader";
+    if (!what || !strcmp(what, "Camera or phone"))
+        what = has_word(u->name, phone) ? "Phone" : what;
+    if (!what && has_word(u->number, prints))
+        what = "Fingerprint reader";
+    g_strlcpy(u->type, what ? what : "Device", sizeof u->type);
+}
+
+static int by_port(const void *a, const void *b)
+{
+    return strcmp(((const UsbDev *)a)->port, ((const UsbDev *)b)->port);
+}
+
+/* Every device on the USB buses. What does not change while a device stays plugged in (its name, its kind) is
+ * kept from the last look; only whether it sleeps is read again. */
+static void collect_usb(Model *m, const Config *c)
+{
+    static UsbDev old[MAX_USB];
+    int n_old = m->n_usb;
+    double fastest = 0;
+    memcpy(old, m->usb, sizeof old);
+    m->n_usb = m->n_usb_dev = m->n_usb_hub = m->n_usb_ctrl = 0;
+    m->usb_fastest[0] = '\0';
+    DIR *dir = opendir(P("/sys/bus/usb/devices"));
+    struct dirent *e;
+    while (dir && (e = readdir(dir))) {
+        char base[300], number[sizeof old->number], cls[8] = "", s[96];
+        if (e->d_name[0] == '.' || strchr(e->d_name, ':')) /* an interface of a device */
+            continue;
+        g_snprintf(base, sizeof base, "/sys/bus/usb/devices/%s", e->d_name);
+        if (!rd_str(P("%s/idVendor", base), s, 8))
+            continue;
+        int at = g_snprintf(number, sizeof number, "%s:", s);
+        rd_str(P("%s/idProduct", base), number + at, sizeof number - (gsize)at);
+        double speed = rd_num(P("%s/speed", base), 0);
+        if (speed > fastest) {
+            fastest = speed;
+            usb_link(base, m->usb_fastest, sizeof m->usb_fastest);
+        }
+        rd_str(P("%s/bDeviceClass", base), cls, sizeof cls);
+        gboolean hub = !strcmp(cls, "09"), root_hub = g_str_has_prefix(e->d_name, "usb");
+        m->n_usb_ctrl += root_hub;
+        m->n_usb_hub += hub && !root_hub;
+        m->n_usb_dev += !hub;
+        if (root_hub || (hub && !c->usb_hubs) || m->n_usb >= MAX_USB)
+            continue;
+        UsbDev *u = &m->usb[m->n_usb++];
+        int was = 0;
+        while (was < n_old && (strcmp(old[was].port, e->d_name) || strcmp(old[was].number, number)))
+            was++;
+        if (was < n_old) {
+            *u = old[was];
+        } else {
+            memset(u, 0, sizeof *u);
+            g_strlcpy(u->port, e->d_name, sizeof u->port);
+            g_strlcpy(u->number, number, sizeof u->number);
+            u->hub = hub;
+            /* its own words first ("Logitech USB Receiver"), else the list of all USB parts, else its number */
+            char maker[40] = "";
+            rd_str(P("%s/manufacturer", base), maker, sizeof maker);
+            if (rd_str(P("%s/product", base), s, sizeof s) && s[0]) {
+                maker[strcspn(maker, " ,")] = '\0';
+                const char *space = strchr(s, ' '); /* two words at most say too little alone: "USB Receiver" */
+                if (maker[0] && g_ascii_strncasecmp(s, maker, strlen(maker)) && !(space && strchr(space + 1, ' ')))
+                    g_snprintf(u->name, sizeof u->name, "%s %s", maker, s);
+                else
+                    g_strlcpy(u->name, s, sizeof u->name);
+            } else {
+                ids_name("usb.ids", number, number + at, s, sizeof s, maker, sizeof maker);
+                if (s[0])
+                    g_snprintf(u->name, sizeof u->name, "%s%s%s", maker, maker[0] ? " " : "", s);
+            }
+            tidy_name(u->name);
+            usb_link(base, u->link, sizeof u->link);
+            u->ma = (int)rd_num(P("%s/bMaxPower", base), 0);
+            u->builtin = rd_str(P("%s/removable", base), s, sizeof s) && !strcmp(s, "fixed");
+            usb_kind(base, e->d_name, u);
+            if (!u->name[0])
+                g_snprintf(u->name, sizeof u->name, "%s %s", u->type, number);
+        }
+        u->asleep = rd_str(P("%s/power/runtime_status", base), s, sizeof s) && !strcmp(s, "suspended");
+    }
+    if (dir)
+        closedir(dir);
+    qsort(m->usb, (size_t)m->n_usb, sizeof *m->usb, by_port);
+}
+
+/* What the camera can do, asked of the camera itself: its picture formats and its largest picture. Asked once,
+ * when its card first opens: opening the device wakes the camera for a moment, it does not start it filming. */
+static void cam_ask(Cam *cam)
+{
+    char path[40];
+    guint best = 0;
+    cam->asked = TRUE;
+    g_snprintf(path, sizeof path, "/dev/%s", cam->node);
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return;
+    for (guint i = 0; i < 16; i++) {
+        struct v4l2_fmtdesc f = {.index = i, .type = V4L2_BUF_TYPE_VIDEO_CAPTURE};
+        if (ioctl(fd, VIDIOC_ENUM_FMT, &f) < 0)
+            break;
+        char code[8] = {(char)(f.pixelformat & 0xff), (char)(f.pixelformat >> 8 & 0xff), (char)(f.pixelformat >> 16 & 0xff),
+                        (char)(f.pixelformat >> 24 & 0x7f), 0};
+        const char *name = !strcmp(code, "MJPG") ? "MJPEG" : !strcmp(code, "H264") ? "H.264" : !strcmp(code, "HEVC") ? "H.265" : g_strstrip(code);
+        if (!strstr(cam->formats, name) && strlen(cam->formats) + strlen(name) + 3 < sizeof cam->formats) {
+            if (cam->formats[0])
+                g_strlcat(cam->formats, ", ", sizeof cam->formats);
+            g_strlcat(cam->formats, name, sizeof cam->formats);
+        }
+        for (guint j = 0; j < 64; j++) {
+            struct v4l2_frmsizeenum s = {.index = j, .pixel_format = f.pixelformat};
+            if (ioctl(fd, VIDIOC_ENUM_FRAMESIZES, &s) < 0)
+                break;
+            gboolean fixed = s.type == V4L2_FRMSIZE_TYPE_DISCRETE;
+            guint w = fixed ? s.discrete.width : s.stepwise.max_width, h = fixed ? s.discrete.height : s.stepwise.max_height;
+            if (w * h > best) {
+                best = w * h;
+                g_snprintf(cam->best, sizeof cam->best, "%u × %u", w, h);
+            }
+            if (!fixed)
+                break;
+        }
+    }
+    close(fd);
+}
+
+/* The cameras: built in or plugged in. A USB camera sleeps unless something films with it, so "in use" is read
+ * from whether it is awake. */
+static void collect_cams(Model *m, gboolean detail)
+{
+    static Cam old[MAX_CAMS];
+    int n_old = m->n_cam;
+    memcpy(old, m->cam, sizeof old);
+    m->n_cam = 0;
+    DIR *dir = opendir(P("/sys/class/video4linux"));
+    struct dirent *e;
+    while (dir && (e = readdir(dir))) {
+        char base[300], s[96], v[8] = "", p[8] = "";
+        if (strncmp(e->d_name, "video", 5) || m->n_cam >= MAX_CAMS)
+            continue;
+        g_snprintf(base, sizeof base, "/sys/class/video4linux/%s", e->d_name);
+        if (rd_num(P("%s/index", base), 0) != 0) /* the second door of the same camera (its metadata) */
+            continue;
+        Cam *cam = &m->cam[m->n_cam++];
+        memset(cam, 0, sizeof *cam);
+        g_strlcpy(cam->node, e->d_name, sizeof cam->node);
+        if (rd_str(P("%s/name", base), s, sizeof s)) { /* "HP HD Webcam [Fixed]: HP HD Web" */
+            s[strcspn(s, ":")] = '\0';
+            tidy_name(s);
+            g_strlcpy(cam->name, s, sizeof cam->name);
+        }
+        link_name(P("%s/device/driver", base), cam->driver, sizeof cam->driver, NULL, 0);
+        if (rd_str(P("%s/device/../idVendor", base), v, sizeof v) && rd_str(P("%s/device/../idProduct", base), p, sizeof p)) {
+            char usb[320];
+            g_snprintf(usb, sizeof usb, "%s/device/..", base);
+            g_snprintf(cam->number, sizeof cam->number, "%s:%s", v, p);
+            usb_link(usb, cam->link, sizeof cam->link);
+            g_strlcpy(cam->where, rd_str(P("%s/removable", usb), s, sizeof s) && !strcmp(s, "fixed") ? "Built-in" : "USB", sizeof cam->where);
+            cam->use_known = rd_str(P("%s/power/control", usb), s, sizeof s) && !strcmp(s, "auto");
+            cam->in_use = cam->use_known && rd_str(P("%s/power/runtime_status", usb), s, sizeof s) && !strcmp(s, "active");
+        } else {
+            g_strlcpy(cam->where, "Built-in", sizeof cam->where);
+        }
+        for (int i = 0; i < n_old; i++)
+            if (!strcmp(old[i].node, cam->node) && !strcmp(old[i].number, cam->number)) {
+                cam->asked = old[i].asked;
+                memcpy(cam->best, old[i].best, sizeof cam->best);
+                memcpy(cam->formats, old[i].formats, sizeof cam->formats);
+            }
+        if (detail && !cam->asked && !root[0])
+            cam_ask(cam);
+    }
+    if (dir)
+        closedir(dir);
+}
+
+/* Bit n of a set of bits as the kernel prints it: hex words, the highest first. */
+static gboolean bit(const char *words, int n)
+{
+    const int width = (int)sizeof(long) * 8;
+    if (!words)
+        return FALSE;
+    const char *end = words + strcspn(words, "\n");
+    for (int word = n / width;; word--) {
+        const char *start = end;
+        while (start > words && start[-1] != ' ')
+            start--;
+        if (word == 0)
+            return start < end && (g_ascii_strtoull(start, NULL, 16) >> (n % width) & 1);
+        if (start == words)
+            return FALSE;
+        end = start - 1;
+    }
+}
+
+/* One device of the kernel's list of input devices, as its lines tell it. */
+typedef struct {
+    const char *name, *phys, *sysfs, *prop, *ev, *key, *rel, *abs, *sw;
+    int bus, vendor, product;
+} RawInput;
+
+static void input_add(Model *m, const RawInput *r)
+{
+    static const char *const ball[] = {"trackball", "trackman", "m570", "m575", "mx ergo", "orbit", "expert mouse", "slimblade", "deft", "huge", NULL};
+    enum { EV_KEY_ = 1, EV_SW_ = 5, KEY_ENTER_ = 28, KEY_A_ = 30, KEY_Z_ = 44, BTN_MOUSE_ = 0x110, BTN_JOYSTICK_ = 0x120, BTN_GAMEPAD_ = 0x130,
+           BTN_PEN_ = 0x140, BTN_FINGER_ = 0x145, BTN_TOUCH_ = 0x14a };
+    char name[sizeof m->in->name];
+    if (!r->name || m->n_in >= MAX_INPUTS)
+        return;
+    g_strlcpy(name, r->name, sizeof name);
+    name[strcspn(name, "\"\n")] = '\0';
+    tidy_name(name);
+    if (r->bus == 0x11 && !strncmp(name, "AT ", 3)) /* "AT Translated Set 2 keyboard": the laptop's own */
+        g_strlcpy(name, "Built-in keyboard", sizeof name);
+    gboolean software = !r->phys || r->phys[0] == '\n' || r->bus == 0x06;
+    if (software || !strncmp(r->phys, "ALSA", 4) || bit(r->prop, 6)) /* made by a program; a headphone socket; a motion sensor */
+        return;
+    const char *type = NULL;
+    InKind kind = IN_POINTER;
+    if (bit(r->key, KEY_A_) && bit(r->key, KEY_Z_) && bit(r->key, KEY_ENTER_)) {
+        kind = IN_KEYBOARD;
+        type = "Keyboard";
+    } else if (bit(r->prop, 1) || (bit(r->key, BTN_TOUCH_) && !bit(r->key, BTN_FINGER_) && !bit(r->key, BTN_PEN_) && bit(r->abs, 0))) {
+        type = "Touchscreen";
+    } else if (bit(r->key, BTN_PEN_)) {
+        type = "Drawing tablet";
+    } else if (bit(r->key, BTN_FINGER_) && bit(r->abs, 0)) {
+        type = "Touchpad";
+    } else if (bit(r->prop, 5)) {
+        type = "Pointing stick";
+    } else if (bit(r->key, BTN_GAMEPAD_)) {
+        type = "Game controller";
+    } else if (bit(r->key, BTN_JOYSTICK_)) {
+        type = "Joystick";
+    } else if (bit(r->key, BTN_MOUSE_) && bit(r->rel, 0) && bit(r->rel, 1)) {
+        type = has_word(name, ball) ? "Trackball" : "Mouse";
+    } else if (bit(r->ev, EV_SW_) || bit(r->ev, EV_KEY_)) {
+        kind = IN_BUTTON;
+        type = bit(r->ev, EV_SW_) && bit(r->sw, 0) ? "Lid" : bit(r->ev, EV_SW_) ? "Switch" : "Buttons";
+    } else {
+        return; /* a motion sensor, a light sensor */
+    }
+    for (int i = 0; i < m->n_in; i++)
+        if (m->in[i].kind == kind && !strcmp(m->in[i].name, name))
+            return; /* one device that the kernel lists in parts */
+    InDev *d = &m->in[m->n_in++];
+    memset(d, 0, sizeof *d);
+    memcpy(d->name, name, sizeof d->name);
+    g_strlcpy(d->type, type, sizeof d->type);
+    d->kind = kind;
+    d->battery = -1;
+    d->input = -1;
+    const char *in = r->sysfs ? strstr(r->sysfs, "/input/input") : NULL;
+    if (in)
+        d->input = atoi(in + 12);
+    g_strlcpy(d->link, r->bus == 0x03 ? "USB" : r->bus == 0x05 ? "Bluetooth" : r->bus == 0x11 ? "Built-in, PS/2" : r->bus == 0x18 ? "Built-in, I2C"
+              : r->bus == 0x1c ? "Built-in, SPI" : "Built-in", sizeof d->link);
+    if (r->vendor || r->product)
+        g_snprintf(d->number, sizeof d->number, "%04x:%04x", r->vendor, r->product);
+    if (kind == IN_POINTER) {
+        for (int b = BTN_MOUSE_; b < BTN_MOUSE_ + 16; b++)
+            d->buttons += bit(r->key, b);
+        if (d->buttons > 8) /* a wireless receiver claims every button there is: it does not know its mouse */
+            d->buttons = 0;
+        d->wheel = bit(r->rel, 8) || bit(r->rel, 11);
+        d->clickpad = bit(r->prop, 2);
+        d->fingers = bit(r->key, 0x148) ? 5 : bit(r->key, 0x14f) ? 4 : bit(r->key, 0x14e) ? 3 : bit(r->key, 0x14d) ? 2 : 0;
+    }
+}
+
+/* The keyboards, the pointing devices and the buttons of the computer, from the kernel's one list of them. */
+static void collect_inputs(Model *m, gboolean keyboard_open)
+{
+    m->n_in = m->n_kbd = m->n_ptr = 0;
+    m->caps = FALSE;
+    if (slurp(P("/proc/bus/input/devices")) > 0) {
+        RawInput r = {0};
+        for (char *l = buf; l; l = strchr(l, '\n'), l = l ? l + 1 : NULL) {
+            if (l[0] == '\n' || l[0] == '\0') { /* an empty line ends a device */
+                input_add(m, &r);
+                memset(&r, 0, sizeof r);
+            } else if (l[0] == 'I') {
+                const char *at;
+                r.bus = (at = strstr(l, "Bus=")) ? (int)g_ascii_strtoull(at + 4, NULL, 16) : 0;
+                r.vendor = (at = strstr(l, "Vendor=")) ? (int)g_ascii_strtoull(at + 7, NULL, 16) : 0;
+                r.product = (at = strstr(l, "Product=")) ? (int)g_ascii_strtoull(at + 8, NULL, 16) : 0;
+            } else if (!strncmp(l, "N: Name=\"", 9)) {
+                r.name = l + 9;
+            } else if (!strncmp(l, "P: Phys=", 8)) {
+                r.phys = l + 8;
+            } else if (!strncmp(l, "S: Sysfs=", 9)) {
+                r.sysfs = l + 9;
+            } else if (!strncmp(l, "B: ", 3)) {
+                const char **to = !strncmp(l + 3, "PROP=", 5) ? &r.prop : !strncmp(l + 3, "EV=", 3) ? &r.ev : !strncmp(l + 3, "KEY=", 4) ? &r.key
+                                  : !strncmp(l + 3, "REL=", 4) ? &r.rel : !strncmp(l + 3, "ABS=", 4) ? &r.abs : !strncmp(l + 3, "SW=", 3) ? &r.sw : NULL;
+                if (to)
+                    *to = strchr(l, '=') + 1;
+            }
+        }
+        input_add(m, &r);
+    }
+    for (int i = 0; i < m->n_in; i++) { /* the list is read; now the files of each device */
+        InDev *d = &m->in[i];
+        m->n_kbd += d->kind == IN_KEYBOARD;
+        m->n_ptr += d->kind == IN_POINTER;
+        if (d->kind == IN_KEYBOARD && d->input >= 0) {
+            double caps = rd_num(P("/sys/class/leds/input%d::capslock/brightness", d->input), -1);
+            d->has_leds = caps >= 0;
+            d->caps = caps > 0;
+            d->num = rd_num(P("/sys/class/leds/input%d::numlock/brightness", d->input), 0) > 0;
+            m->caps |= d->caps;
+        } else if (d->kind == IN_POINTER) {
+            for (int p = 0; p < m->n_periph; p++) /* a wireless one tells its battery: the same device, by its name */
+                if (strstr(m->periph[p].name, d->name) || strstr(d->name, m->periph[p].name))
+                    d->battery = (int)m->periph[p].pct;
+        } else if (!strcmp(d->type, "Lid") && keyboard_open) {
+            DIR *dir = opendir(P("/proc/acpi/button/lid"));
+            struct dirent *e;
+            while (dir && (e = readdir(dir)))
+                if (e->d_name[0] != '.' && slurp(P("/proc/acpi/button/lid/%s/state", e->d_name)) > 0)
+                    g_strlcpy(d->state, strstr(buf, "closed") ? "Closed" : "Open", sizeof d->state);
+            if (dir)
+                closedir(dir);
+        }
+    }
+    if (!keyboard_open || !m->n_kbd)
+        return;
+    /* the layouts: the desktop's own choice, else the system's */
+    const char *at = NULL;
+    m->layout[0] = '\0';
+    if (slurp(P("%s/.config/xfce4/xfconf/xfce-perchannel-xml/keyboard-layout.xml", g_get_home_dir())) > 0 &&
+        !strstr(buf, "\"XkbDisable\" type=\"bool\" value=\"true\"") && (at = strstr(buf, "\"XkbLayout\" type=\"string\" value=\"")))
+        at += 33;
+    else if (slurp(P("/etc/default/keyboard")) > 0 && (at = strstr(buf, "XKBLAYOUT=\"")))
+        at += 11;
+    if (at)
+        g_strlcpy(m->layout, at, MIN(sizeof m->layout, strcspn(at, "\"") + 1));
+}
+
+/* The devices plugged into the computer and built into it. They change when one is plugged in or pulled out, so
+ * they are looked at now and then, and at every pass while one of their cards is open. */
+static void collect_peripherals(Model *m, const Config *c, gint64 now, unsigned focus)
+{
+    gboolean cam = c->enabled[K_CAM], keys = c->enabled[K_KBD], ptr = c->enabled[K_PTR], usb = c->enabled[K_USB];
+    gboolean open = (focus & (FOCUS(K_CAM) | FOCUS(K_KBD) | FOCUS(K_PTR) | FOCUS(K_USB))) != 0;
+    if (!cam)
+        m->n_cam = 0;
+    if (!keys && !ptr)
+        m->n_in = m->n_kbd = m->n_ptr = 0;
+    if (!usb)
+        m->n_usb = m->n_usb_dev = 0;
+    if (!(cam || keys || ptr || usb) || (!due(&m->t_periph, c->periph_every_s, now) && !open))
+        return;
+    if (cam)
+        collect_cams(m, (focus & FOCUS(K_CAM)) != 0 && c->details);
+    if (keys || ptr)
+        collect_inputs(m, (focus & FOCUS(K_KBD)) != 0);
+    if (usb)
+        collect_usb(m, c);
+}
+
+static void dump_peripherals(const Model *m, GString *o)
+{
+    for (int i = 0; i < m->n_cam; i++) {
+        const Cam *d = &m->cam[i];
+        g_string_append_printf(o, "camera.%d=%s|%s|%s|%s|%s|%s|%s\n", i, d->name, d->where, d->link, d->number, d->driver, d->node,
+                               !d->use_known ? "unknown" : d->in_use ? "in use" : "idle");
+    }
+    int n[3] = {0, 0, 0};
+    static const char *const kinds[] = {"keyboard", "pointer", "keyboard.button"};
+    for (int i = 0; i < m->n_in; i++) {
+        const InDev *d = &m->in[i];
+        g_string_append_printf(o, "%s.%d=%s|%s|%s|%s", kinds[d->kind], n[d->kind]++, d->name, d->type, d->link, d->number);
+        if (d->kind == IN_KEYBOARD)
+            g_string_append_printf(o, "|%s", !d->has_leds ? "no lights" : d->caps ? "caps on" : "caps off");
+        else if (d->kind == IN_POINTER)
+            g_string_append_printf(o, "|%d buttons|%s|%d fingers|%s|battery %d", d->buttons, d->wheel ? "wheel" : "no wheel", d->fingers,
+                                   d->clickpad ? "clickpad" : "", d->battery);
+        else
+            g_string_append_printf(o, "|%s", d->state);
+        g_string_append_c(o, '\n');
+    }
+    if (m->n_kbd)
+        g_string_append_printf(o, "keyboard.layout=%s\n", m->layout);
+    for (int i = 0; i < m->n_usb; i++) {
+        const UsbDev *d = &m->usb[i];
+        g_string_append_printf(o, "usb.%s=%s|%s|%s|%s|%d mA|%s|%s|%s\n", d->port, d->name, d->type, d->link, d->number, d->ma, d->driver,
+                               d->builtin ? "built-in" : "plugged in", d->asleep ? "asleep" : "awake");
+    }
+    if (m->n_usb_ctrl)
+        g_string_append_printf(o, "usb.devices=%d\nusb.hubs=%d\nusb.controllers=%d\nusb.fastest=%s\n", m->n_usb_dev, m->n_usb_hub, m->n_usb_ctrl,
+                               m->usb_fastest);
+}
+
 /* The sound: nothing is read here, the sound server tells by itself (sound.c). A test's machine answers
  * from a file. */
 gboolean collect_sound(Model *m, const Config *c)
@@ -2040,6 +2556,7 @@ void collect(Model *m, const Config *c, CollectMode mode, unsigned focus)
         collect_batteries(m, rates);
     collect_bt(m, dt, rates, OPEN(K_BT));
     collect_sound(m, c);
+    collect_peripherals(m, c, now, focus);
     /* the hardware rows of the disks, the networks and the radios: as for the processor, only while their card is open */
     if (!OPEN(K_DISK) || !c->details)
         m->t_tech_disk = 0;
@@ -2081,6 +2598,10 @@ int model_count(const Model *m, Kind kind)
     case K_BAT: return m->n_bat;
     case K_BT: return m->n_bt;
     case K_SOUND: return m->sound.present && (m->sound.n_out || m->sound.n_in) ? 1 : 0;
+    case K_CAM: return m->n_cam > 0;
+    case K_KBD: return m->n_kbd > 0;
+    case K_PTR: return m->n_ptr > 0;
+    case K_USB: return m->n_usb > 0;
     case K_SENS: return m->n_sens > 0 || m->main_temp > 0 ? 1 : 0;
     default: return 1;
     }
@@ -2201,6 +2722,7 @@ void model_dump(const Model *m, const Config *c, GString *o)
     TECH_OF("network", m->net, m->n_net);
     TECH_OF("bluetooth", m->bt, m->n_bt);
     dump_sound(&m->sound, o);
+    dump_peripherals(m, o);
 #undef TECH_OF
     for (int j = 0; j < m->n_gpu; j++)
         for (int i = 0; i < m->gpu[j].tech.n; i++)

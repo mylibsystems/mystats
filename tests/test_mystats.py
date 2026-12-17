@@ -149,6 +149,68 @@ class CollectTest(Machine):
         self.assertFalse([k for k in self.dump() if k.startswith("sound.")])
         self.assertNotIn("sound:", self.run_cli("--devices").stdout)       # no sound server, no widget
 
+    def test_the_usb_devices(self):
+        # each device: its name, what it is, its link, built in or plugged in, asleep or awake
+        self.machine()
+        d = self.dump()
+        self.assertEqual(d["usb.1-2"], "Bluetooth 8087:07da|Bluetooth|USB 2.0, 12 Mb/s|8087:07da|0 mA|btusb|built-in|asleep")
+        self.assertEqual(d["usb.1-3"], "Fake Cam|Camera|USB 2.0, 480 Mb/s|04f2:0001|500 mA|uvcvideo|built-in|asleep")
+        self.assertEqual(d["usb.1-4"], "Mouser USB Receiver|Wireless receiver|USB 2.0, 12 Mb/s|046d:0001|98 mA|usbhid|plugged in|awake")
+        self.assertEqual(d["usb.1-5"].split("|")[:2], ["Fakeprint FP100", "Fingerprint reader"])     # named from the list of USB parts
+        self.assertEqual(d["usb.1-6.1"].split("|")[:2], ["USB Serial", "Serial adapter"])            # known by its driver
+        self.assertNotIn("usb.1-6", d)                                                               # a hub is counted, not listed
+        self.assertEqual((d["usb.devices"], d["usb.hubs"], d["usb.controllers"]), ("5", "1", "1"))
+        self.set(usb={"hubs": "true"})
+        self.assertEqual(self.dump()["usb.1-6"].split("|")[1], "Hub")
+
+    def test_a_usb_device_that_is_plugged_in_appears(self):
+        self.machine(first={}, second={"usb_stick": True})
+        d = self.dump()
+        self.assertEqual(d["usb.1-7"].split("|")[:3], ["FakeDisk Ultra", "Storage", "USB 3.0, 5 Gb/s"])
+        self.assertEqual((d["usb.devices"], d["usb.fastest"]), ("6", "USB 3.0, 5 Gb/s"))
+
+    def test_the_camera_and_whether_it_is_in_use(self):
+        self.machine()
+        self.assertEqual(self.dump()["camera.0"], "Fake Cam|Built-in|USB 2.0, 480 Mb/s|04f2:0001|uvcvideo|video0|idle")
+        self.assertNotIn("camera.1", self.dump())                 # its second door is the same camera
+        self.tmp.cleanup()
+        self.setUp()
+        self.machine(first={"camera_on": True})
+        self.assertTrue(self.dump()["camera.0"].endswith("|in use"))
+
+    def test_the_keyboards_the_pointing_devices_and_the_buttons(self):
+        self.machine()
+        d = self.dump()
+        self.assertEqual(d["keyboard.0"], "Built-in keyboard|Keyboard|Built-in, PS/2|0001:0001|caps off")
+        self.assertEqual(d["keyboard.layout"], "us,ua")
+        self.assertEqual(d["keyboard.button.0"], "Lid Switch|Lid|Built-in|0000:0005|Open")
+        self.assertEqual(d["keyboard.button.1"].split("|")[:2], ["Power Button", "Buttons"])
+        self.assertEqual(d["pointer.0"], "Mouser M1|Mouse|USB|046d:1028|3 buttons|wheel|0 fingers||battery 20")
+        self.assertEqual(d["pointer.1"], "Fake TouchPad|Touchpad|Built-in, PS/2|0002:0007|1 buttons|no wheel|3 fingers|clickpad|battery -1")
+        self.assertEqual(d["pointer.2"].split("|")[:3], ["Fake Pad", "Game controller", "USB"])
+        # a headphone socket, a program's keyboard and a motion sensor are no keyboards and no pointing devices
+        self.assertFalse([v for k, v in d.items() if k.startswith(("keyboard.", "pointer.")) and ("Headphone" in v or "Program" in v or "Motion" in v)])
+        self.tmp.cleanup()
+        self.setUp()
+        self.machine(first={"caps_on": True})
+        self.assertTrue(self.dump()["keyboard.0"].endswith("|caps on"))
+
+    def test_a_kind_of_device_the_computer_lacks_has_no_widget_and_one_switched_off_neither(self):
+        self.machine(first={"peripherals_off": True})
+        devices = self.run_cli("--devices").stdout
+        for kind in ("camera", "keyboard", "pointer", "usb"):
+            self.assertNotIn(kind + ":", devices)
+        self.tmp.cleanup()
+        self.setUp()
+        self.machine()
+        self.assertIn("camera:camera\tFake Cam\tshown", self.run_cli("--devices").stdout)       # found: shown without being asked
+        self.set(camera={"enabled": "false"}, usb={"enabled": "false"})
+        devices = self.run_cli("--devices").stdout
+        self.assertNotIn("camera:", devices)
+        self.assertNotIn("usb:", devices)
+        self.assertIn("keyboard:keyboard\tBuilt-in keyboard\tshown", devices)
+        self.assertFalse([k for k in self.dump() if k.startswith(("camera.", "usb."))])           # and nothing of it is read
+
     def test_what_the_graphics_card_accelerates(self):
         # the answer its drivers gave once is kept in a file; the card shows the rows as they are
         self.machine()
@@ -396,7 +458,8 @@ class SettingsTest(Machine):
         self.machine()
         self.set(cpu={"enabled": "false"}, memory={"enabled": "false"}, gpu={"enabled": "false"}, disk={"enabled": "false"},
                  network={"enabled": "false"}, battery={"enabled": "false"}, sensors={"enabled": "false"},
-                 bluetooth={"enabled": "false"}, sound={"enabled": "false"})
+                 bluetooth={"enabled": "false"}, sound={"enabled": "false"},
+                 camera={"enabled": "false"}, keyboard={"enabled": "false"}, pointer={"enabled": "false"}, usb={"enabled": "false"})
         self.assertEqual(self.run_cli("--devices").stdout, "")
         png = os.path.join(self.tmp.name, "none.png")
         self.assertEqual(self.run_cli("--render-panel", png, check=False).returncode, 1)
@@ -422,7 +485,7 @@ class PictureTest(Machine):
         width, height = self.size("--render-panel")
         self.assertEqual(height, 24 + 8)
         self.assertGreater(width, 200)
-        for kind in ("cpu", "gpu", "memory", "disk", "network", "bluetooth", "sound", "battery", "sensors", "all"):
+        for kind in ("cpu", "gpu", "memory", "disk", "network", "bluetooth", "sound", "usb", "keyboard", "pointer", "camera", "battery", "sensors", "all"):
             w, h = self.size("--render-popup", kind)
             self.assertGreaterEqual(w, 300, kind)
             self.assertGreater(h, 100, kind)
@@ -543,7 +606,7 @@ class SettingsWindowTest(unittest.TestCase):
 
     def test_the_pages(self):
         self.assertEqual(len(set(ui.PAGE_NAMES)), len(ui.PAGE_NAMES))
-        for name in ("general", "panel", "popup", "cpu", "gpu", "memory", "disk", "network", "bluetooth", "sound", "battery", "sensors", "devices", "about"):
+        for name in ("general", "panel", "popup", "cpu", "gpu", "memory", "disk", "network", "bluetooth", "sound", "usb", "keyboard", "pointer", "camera", "battery", "sensors", "devices", "about"):
             self.assertIn(name, ui.PAGE_NAMES)
 
     def test_one_version_everywhere(self):

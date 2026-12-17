@@ -22,7 +22,79 @@ def link(root, path, target):
     os.symlink(target, full)
 
 
-def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, bluetooth_off=False, patches_off=False, sound_off=False, sound_muted=False):
+def usb_device(root, port, number, cls, speed="480", version=" 2.00", faces=(), driver=None, **texts):
+    """One device on the made-up USB bus; faces: (class, subclass, protocol) of each interface."""
+    base = f"/sys/devices/usb1/{port}" if port != "usb1" else "/sys/devices/usb1"
+    vendor, product = number.split(":")
+    for name, text in {"idVendor": vendor, "idProduct": product, "bDeviceClass": cls, "speed": speed, "version": version,
+                       "bNumInterfaces": str(max(len(faces), 1)), "bConfigurationValue": "1", "power/runtime_status": "suspended",
+                       "power/control": "auto", **texts}.items():
+        write(root, f"{base}/{name.replace('__', '/')}", text)
+    for i, (c, s, p) in enumerate(faces):
+        face = f"{base}/{port}:1.{i}"
+        write(root, face + "/bInterfaceClass", c)
+        write(root, face + "/bInterfaceSubClass", s)
+        write(root, face + "/bInterfaceProtocol", p)
+        if driver and not os.path.lexists(os.path.join(root, face.lstrip("/"), "driver")):
+            link(root, face + "/driver", "../../../../bus/usb/drivers/" + driver)
+    link(root, f"/sys/bus/usb/devices/{port}", "../../../devices/usb1" + ("" if port == "usb1" else "/" + port))
+
+
+INPUT = """I: Bus={bus} Vendor={vendor} Product={product} Version=0001
+N: Name="{name}"
+P: Phys={phys}
+S: Sysfs=/devices/made/up/input/input{n}
+H: Handlers=event{n}
+{bits}
+
+"""
+
+
+def peripherals(root, camera_on, caps_on, usb_stick):
+    """The devices plugged into the made-up computer and built into it: USB, a camera, keyboards, pointing devices."""
+    usb_device(root, "usb1", "1d6b:0002", "09", product="Fake Host Controller")
+    usb_device(root, "1-2", "8087:07da", "e0", speed="12", faces=[("e0", "01", "01")], driver="btusb", removable="fixed")
+    usb_device(root, "1-3", "04f2:0001", "ef", faces=[("0e", "01", "00"), ("0e", "02", "00")], driver="uvcvideo", removable="fixed",
+               product="Fake Cam [Fixed]", manufacturer="Fakecam Inc.", bMaxPower="500mA",
+               power__runtime_status="active" if camera_on else "suspended")
+    usb_device(root, "1-4", "046d:0001", "00", speed="12", faces=[("03", "01", "01"), ("03", "01", "02")], driver="usbhid",
+               product="USB Receiver", manufacturer="Mouser", bMaxPower="98mA", removable="removable", power__runtime_status="active")
+    usb_device(root, "1-5", "138a:0001", "ff", speed="12", version=" 1.10", faces=[("ff", "00", "00")], removable="fixed")
+    usb_device(root, "1-6", "05e3:0608", "09", faces=[("09", "00", "00")], driver="hub", product="USB2.0 Hub")
+    usb_device(root, "1-6.1", "1a86:7523", "ff", speed="12", version=" 1.10", faces=[("ff", "01", "02")], driver="ch341", product="USB Serial")
+    if usb_stick:
+        usb_device(root, "1-7", "0781:5581", "00", speed="5000", version=" 3.00", faces=[("08", "06", "50")], driver="usb-storage",
+                   product="Ultra", manufacturer="FakeDisk", bMaxPower="224mA")
+    write(root, "/usr/share/misc/usb.ids", "# made up\n138a  Fakeprint Sensors, Inc.\n\t0001  FP100\n")
+    # the camera: two doors of one device, the second for its metadata
+    for n in (0, 1):
+        write(root, f"/sys/class/video4linux/video{n}/name", "Fake Cam [Fixed]: Fake Cam")
+        write(root, f"/sys/class/video4linux/video{n}/index", str(n))
+        link(root, f"/sys/class/video4linux/video{n}/device", "../../../devices/usb1/1-3/1-3:1.0")
+    # the input devices, as the kernel lists them
+    devices = [
+        ("0019", "0000", "0005", "Lid Switch", "PNP0C0D/button/input0", 1, "B: PROP=0\nB: EV=21\nB: SW=1"),
+        ("0019", "0000", "0001", "Power Button", "LNXPWRBN/button/input0", 2, "B: PROP=0\nB: EV=3\nB: KEY=8000 10000000000000 0"),
+        ("0011", "0001", "0001", "AT Translated Set 2 keyboard", "isa0060/serio0/input0", 3,
+         "B: PROP=0\nB: EV=120013\nB: KEY=402000000 3803078f800d001 feffffdfffefffff fffffffffffffffe"),
+        ("0003", "046d", "1028", "Mouser M1", "usb-0000:00:1a.0-1.4/input2:1", 4, "B: PROP=0\nB: EV=17\nB: KEY=70000 0 0 0 0\nB: REL=903"),
+        ("0011", "0002", "0007", "SynPS/2 Fake TouchPad", "isa0060/serio4/input0", 5,
+         "B: PROP=5\nB: EV=b\nB: KEY=6420 10000 0 0 0 0\nB: ABS=260800011000003"),
+        ("0003", "045e", "028e", "Fake Pad", "usb-0000:00:1a.0-1.9/input0", 6, "B: PROP=0\nB: EV=b\nB: KEY=7cdb000000000000 0 0 0 0\nB: ABS=3003f"),
+        ("0000", "0000", "0000", "Fake Card Headphone", "ALSA", 7, "B: PROP=0\nB: EV=21\nB: SW=4"),
+        ("0006", "0000", "0000", "A Program's Keyboard", "", 8, "B: PROP=0\nB: EV=3\nB: KEY=fffffffffffffffe"),
+        ("0019", "0000", "0000", "Fake Motion Sensor", "lis3/input0", 9, "B: PROP=0\nB: EV=9\nB: ABS=7"),
+    ]
+    write(root, "/proc/bus/input/devices", "".join(INPUT.format(bus=b, vendor=v, product=p, name=name, phys=phys, n=n, bits=bits)
+                                                 for b, v, p, name, phys, n, bits in devices))
+    write(root, "/sys/class/leds/input3::capslock/brightness", "1" if caps_on else "0")
+    write(root, "/sys/class/leds/input3::numlock/brightness", "1")
+    write(root, "/proc/acpi/button/lid/LID/state", "state:      open")
+    write(root, "/etc/default/keyboard", 'XKBMODEL="pc105"\nXKBLAYOUT="us,ua"\n')
+
+
+def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, bluetooth_off=False, patches_off=False, sound_off=False, sound_muted=False,
+          peripherals_off=False, camera_on=False, caps_on=False, usb_stick=False):
     # what the Bluetooth service tells of the radio and its devices
     write(root, "/bluez.ini", '[hci0]\nname=fake-laptop\naddress=AA:BB:CC:00:00:01\nversion=6\npairable=true\n\n[buds]\nadapter=hci0\nname=Fake Buds\naddress=11:22:33:44:55:66\nclass=0x240418\nicon=audio-headphones\nconnected=true\npaired=true\ntrusted=true\nbattery=80\nuuids=0000110b-0000-1000-8000-00805f9b34fb;0000110e-0000-1000-8000-00805f9b34fb;0000111e-0000-1000-8000-00805f9b34fb;00001200-0000-1000-8000-00805f9b34fb\ncodec=255\nconfiguration=d70000002400\nstate=active\nvolume=100\ntrack=Song · Artist\n\n[keys]\nadapter=hci0\nname=Fake Keys\naddress=11:22:33:44:55:77\nclass=0x000540\npaired=true\nuuids=00001124-0000-1000-8000-00805f9b34fb\n\n[band]\nadapter=hci0\nname=Fake Band\naddress=11:22:33:44:55:88\nappearance=0x00C1\nlow_energy=true\nconnected=true\npaired=true\nsignal=-60\nuuids=0000180d-0000-1000-8000-00805f9b34fb;0000180f-0000-1000-8000-00805f9b34fb;6e400001-b5a3-f393-e0a9-e50e24dcca9e\n\n[boom]\nadapter=hci0\nname=Fake Boom\naddress=11:22:33:44:55:99\nclass=0x240414\nconnected=true\npaired=true\nuuids=0000110b-0000-1000-8000-00805f9b34fb\ncodec=0\nconfiguration=21150235\nstate=idle\n\n[stranger]\nadapter=hci0\nname=Somebody Else\naddress=11:22:33:44:55:AA\nclass=0x5a020c\n')
     # what the card accelerates, as the helper keeps it
@@ -208,6 +280,7 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
     write(root, "/sys/class/bluetooth/hci0/rfkill1/soft", "1" if bluetooth_off else "0")
     write(root, "/sys/class/bluetooth/hci0/rfkill1/hard", "0")
     os.makedirs(os.path.join(root, "sys/devices/usb1/1-2/1-2:1.0"), exist_ok=True)
+    link(root, "/sys/devices/usb1/1-2/1-2:1.0/driver", "../../../../bus/usb/drivers/btusb")
     link(root, "/sys/class/bluetooth/hci0/device", "../../../devices/usb1/1-2/1-2:1.0")
     write(root, "/sys/devices/usb1/1-2/dev", "189:5")
     write(root, "/sys/devices/usb1/1-2/idVendor", "8087")
@@ -216,6 +289,9 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
     write(root, "/sys/class/bluetooth/hci0/bytes", f"{50000 + 20000 * step} {9000 + 4000 * step}")  # 10000 and 2000 B/s
     for handle in (256, 257):
         os.makedirs(os.path.join(root, f"sys/class/bluetooth/hci0:{handle}"), exist_ok=True)
+
+    if not peripherals_off:
+        peripherals(root, camera_on, caps_on, usb_stick)
 
     # one process, for the popup's lists
     stat = "4242 (worker) S 1 1 1 0 -1 0 0 0 0 0 {u} {s} 0 0 20 0 1 0 100 1000000 5000 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0"

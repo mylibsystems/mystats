@@ -17,7 +17,8 @@ static const char *HELP =
     "  mystats --defaults                 every setting with its default, as a settings file\n"
     "  mystats --render-panel FILE.png    the panel strip\n"
     "  mystats --render-popup KIND FILE.png   the popup of cpu, gpu, memory, disk, network, bluetooth,\n"
-    "                                     sound, battery, sensors or all\n"
+    "                                     sound, camera, keyboard, pointer, usb, battery,\n"
+    "                                     sensors or all\n"
     "  mystats --show                     show MyStats on the panel for this login (when Launch at login is off)\n"
     "  mystats --version\n\n"
     "options: --settings FILE (default ~/.config/mystats/settings.ini), --height PX (24), --max-width PX (0 = any),\n"
@@ -48,6 +49,15 @@ static void devices(const Model *m, const Config *c)
                 name = text;
             } else if (k == K_SOUND) {
                 g_snprintf(text, sizeof text, "Sound (%s)", m->sound.n_out ? m->sound.out[0].name : m->sound.n_in ? m->sound.in[0].name : "");
+                name = text;
+            } else if (k == K_CAM) {
+                name = m->cam[0].name;
+            } else if (k == K_KBD || k == K_PTR) {
+                for (int j = m->n_in - 1; j >= 0; j--)
+                    if (m->in[j].kind == (k == K_KBD ? IN_KEYBOARD : IN_POINTER))
+                        name = m->in[j].name;
+            } else if (k == K_USB) {
+                g_snprintf(text, sizeof text, "USB (%d devices)", m->n_usb_dev);
                 name = text;
             } else if (k == K_CPU) {
                 name = m->cpu.model;

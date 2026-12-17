@@ -16,9 +16,10 @@ __version__ = "0.13.2"
 
 HOMEPAGE = "https://github.com/mylibsystems/mystats"
 CLI = os.environ.get("MYSTATS_CLI") or shutil.which("mystats") or "/usr/local/bin/mystats"
-KINDS = ["cpu", "gpu", "memory", "disk", "network", "bluetooth", "sound", "sensors", "battery"]
+KINDS = ["cpu", "gpu", "memory", "disk", "network", "bluetooth", "sound", "usb", "keyboard", "pointer", "camera", "sensors", "battery"]
 KIND_TITLES = {"cpu": "Processor", "gpu": "Graphics", "memory": "Memory", "disk": "Disks", "network": "Networks",
-               "sensors": "Sensors", "battery": "Battery", "bluetooth": "Bluetooth", "sound": "Sound"}
+               "sensors": "Sensors", "battery": "Battery", "bluetooth": "Bluetooth", "sound": "Sound", "camera": "Camera",
+               "keyboard": "Keyboard", "pointer": "Pointing devices", "usb": "USB"}
 WIDGET_TITLES = {"icon": "Picture", "label": "Name", "mini": "Name over value", "line_chart": "Line chart",
                  "bar_chart": "Bars", "pie_chart": "Pie", "speed": "Two speeds", "battery": "Battery"}
 # the widgets each kind of device can show on the panel
@@ -32,9 +33,14 @@ WIDGETS = {
     "sensors": ["icon", "label", "mini", "line_chart", "bar_chart"],
     "bluetooth": ["icon", "label", "mini"],
     "sound": ["icon", "label", "mini", "bar_chart", "pie_chart"],
+    "camera": ["icon", "label", "mini"],
+    "keyboard": ["icon", "label", "mini"],
+    "pointer": ["icon", "label", "mini"],
+    "usb": ["icon", "label", "mini"],
 }
 # the tabs of the Devices page
 DEVICE_TABS = [("Computer", ["cpu", "gpu", "memory", "sound"]), ("Disks", ["disk"]), ("Networks", ["network", "bluetooth"]),
+               ("Plugged in", ["usb", "keyboard", "pointer", "camera"]),
                ("Power and heat", ["sensors", "battery"])]
 WIDGETS_DOC = "Ticked ones are drawn, from the top of the list to the bottom. The arrows move a row."
 
@@ -42,7 +48,7 @@ WIDGETS_DOC = "Ticked ones are drawn, from the top of the list to the bottom. Th
 def kind_page(kind, extra=()):
     return (kind, KIND_TITLES[kind], [
         ("On the panel", [
-            (kind, "enabled", "Show " + KIND_TITLES[kind].lower(), "Off removes it from the panel and its popup.", "switch", None),
+            (kind, "enabled", "Show " + (KIND_TITLES[kind] if KIND_TITLES[kind].isupper() else KIND_TITLES[kind].lower()), "Off removes it from the panel and its popup.", "switch", None),
             (kind, "widgets", "What is drawn", WIDGETS_DOC, "chooser", WIDGETS[kind]),
         ]),
     ] + list(extra))
@@ -59,6 +65,7 @@ PAGES = [
             ("general", "byte_base", "A kilobyte is, bytes", "1024 as disks and memory are sold by Linux tools, 1000 as on the box.", "combo", ["1024", "1000"]),
             ("general", "details", "Show the technical details", "More rows at the end of a card: the processor's cores, caches and security patches, the memory modules, the displays, a disk's speed, firmware and serial, an adapter's driver and slot.", "switch", None),
             ("general", "details_every_s", "Technical details read every, seconds", "Only while their popup is open; nothing is read while it is closed.", "spin", (2, 3600)),
+            ("general", "peripherals_every_s", "Look for plugged-in devices every, seconds", "Cameras, keyboards, pointing devices and USB devices: one that is plugged in appears, one that is pulled out goes. Whether a camera is in use is read as often.", "spin", (1, 3600)),
             ("general", "acceleration", "Show what the graphics card accelerates", "OpenGL, Vulkan, the video it decodes and encodes. Its drivers are asked once (glxinfo, vulkaninfo, vainfo, those that are installed), which wakes a sleeping second card for a moment; then the answer is kept until the kernel or the drivers change.", "switch", None),
         ]),
         ("Look", [
@@ -132,6 +139,18 @@ PAGES = [
             ("sound", "programs", "Show the programs playing and recording", "Each program that plays or records now, with what it plays. The number on the panel is the volume of the output in use.", "switch", None),
         ]),
     ]),
+    kind_page("usb", [
+        ("In the popup", [
+            ("usb", "hubs", "List the hubs too", "A hub only passes its ports on. Off: the devices alone; the hubs are still counted.", "switch", None),
+        ]),
+    ]),
+    kind_page("keyboard", [
+        ("In the popup", [
+            ("keyboard", "buttons", "List the buttons and switches", "The power button, the lid, the hotkeys: what the computer has besides its keyboard. The panel shows CAPS while Caps Lock is on.", "switch", None),
+        ]),
+    ]),
+    kind_page("pointer"),
+    kind_page("camera"),
     kind_page("battery", [
         ("Details", [
             ("battery", "show_percent", "Percentage beside the battery", "", "switch", None),

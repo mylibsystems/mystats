@@ -6,6 +6,7 @@
 #include <pango/pangocairo.h>
 #include <string.h>
 
+#define USB_ROOMY 8 /* up to this many USB devices get a second row each in their card */
 #define GAP 4.0     /* between the widgets of one device on the panel */
 #define CARD_PAD 14.0
 #define CARD_GAP 8.0
@@ -322,6 +323,50 @@ static void glyph(cairo_t *cr, Kind kind, const char *variant, double x, double 
             cairo_stroke(cr);
         }
         break;
+    case K_CAM: /* a camera; its lens is filled while it films */
+        rounded(cr, 1.5, 4.6, 13, 8.8, 1.6);
+        cairo_stroke(cr);
+        cairo_move_to(cr, 5.4, 4.6), cairo_line_to(cr, 6.4, 2.9), cairo_line_to(cr, 9.6, 2.9), cairo_line_to(cr, 10.6, 4.6);
+        cairo_stroke(cr);
+        cairo_arc(cr, 8, 9, 2.5, 0, 2 * G_PI);
+        if (variant && !strcmp(variant, "on"))
+            cairo_fill(cr);
+        else
+            cairo_stroke(cr);
+        break;
+    case K_KBD: /* a keyboard: two rows of keys and the long one */
+        rounded(cr, 1.2, 4, 13.6, 8.4, 1.5);
+        cairo_stroke(cr);
+        for (int i = 0; i < 4; i++) {
+            cairo_rectangle(cr, 3.4 + i * 2.7, 6, 1.2, 1.2);
+            cairo_rectangle(cr, 3.4 + i * 2.7, 8.2, 1.2, 1.2);
+        }
+        cairo_fill(cr);
+        cairo_move_to(cr, 5.2, 10.6), cairo_line_to(cr, 10.8, 10.6);
+        cairo_stroke(cr);
+        break;
+    case K_PTR: /* a mouse */
+        rounded(cr, 4.2, 1.8, 7.6, 12.4, 3.8);
+        cairo_stroke(cr);
+        cairo_move_to(cr, 4.2, 6.6), cairo_line_to(cr, 11.8, 6.6);
+        cairo_move_to(cr, 8, 1.8), cairo_line_to(cr, 8, 6.6);
+        cairo_stroke(cr);
+        break;
+    case K_USB: /* the trident of the USB plug */
+        cairo_move_to(cr, 8, 13), cairo_line_to(cr, 8, 3.6);
+        cairo_move_to(cr, 8, 11), cairo_line_to(cr, 4.4, 8.6), cairo_line_to(cr, 4.4, 7.2);
+        cairo_move_to(cr, 8, 9.4), cairo_line_to(cr, 11.6, 7.4), cairo_line_to(cr, 11.6, 6.4);
+        cairo_stroke(cr);
+        cairo_move_to(cr, 6.5, 4.4), cairo_line_to(cr, 8, 1.6), cairo_line_to(cr, 9.5, 4.4);
+        cairo_close_path(cr);
+        cairo_fill(cr);
+        cairo_arc(cr, 8, 13.4, 1.4, 0, 2 * G_PI);
+        cairo_fill(cr);
+        cairo_arc(cr, 4.4, 6.4, 1.1, 0, 2 * G_PI);
+        cairo_fill(cr);
+        cairo_rectangle(cr, 10.6, 4.4, 2, 2);
+        cairo_fill(cr);
+        break;
     case K_BAT:
         rounded(cr, 1.2, 4.5, 11.8, 7, 1.6);
         cairo_stroke(cr);
@@ -477,6 +522,28 @@ static void feed(const Model *m, const Config *c, Kind kind, int i, Feed *f)
         f->pct = s->n_out && !s->muted ? MIN(s->volume, 100) : 0;
         f->n_bars = 1;
         f->bars[0] = f->pct;
+        return;
+    }
+    case K_CAM:
+    case K_KBD:
+    case K_PTR:
+    case K_USB: { /* no load to chart: a word or a count */
+        gboolean filming = FALSE;
+        for (int j = 0; j < m->n_cam; j++)
+            filming |= m->cam[j].in_use;
+        g_strlcpy(f->label, kind == K_CAM ? "CAM" : kind == K_KBD ? "KBD" : kind == K_PTR ? "PTR" : "USB", sizeof f->label);
+        f->h1 = NULL;
+        f->templ = kind == K_CAM ? "off" : kind == K_KBD ? "CAPS" : "00";
+        if (kind == K_CAM) {
+            g_strlcpy(f->value, filming ? "on" : "off", sizeof f->value);
+            f->variant = filming ? "on" : NULL;
+            f->dimmed = !filming;
+            f->color = c->warn;
+        } else if (kind == K_KBD && m->caps) {
+            g_strlcpy(f->value, "CAPS", sizeof f->value);
+        } else {
+            g_snprintf(f->value, sizeof f->value, "%d", kind == K_KBD ? m->n_kbd : kind == K_PTR ? m->n_ptr : m->n_usb_dev);
+        }
         return;
     }
     case K_BAT:
@@ -1427,6 +1494,120 @@ static void card_sound(Card *k, const Model *m)
     }
 }
 
+static void card_cam(Card *k, const Model *m)
+{
+    const Config *c = k->c;
+    gboolean filming = FALSE;
+    char v[48];
+    for (int i = 0; i < m->n_cam; i++)
+        filming |= m->cam[i].in_use;
+    c_header(k, K_CAM, filming ? "on" : NULL, m->n_cam > 1 ? "Cameras" : "Camera", m->cam[0].name, -1, filming ? c->warn : c->accent,
+             filming ? "in use" : "idle");
+    for (int i = 0; i < m->n_cam; i++) {
+        const Cam *d = &m->cam[i];
+        if (m->n_cam > 1)
+            c_section(k, d->name);
+        if (d->use_known)
+            c_row(k, "State", d->in_use ? "In use" : "Idle", NULL, d->in_use ? &c->warn : NULL);
+        c_row(k, "Connection", d->where, NULL, NULL);
+        if (d->link[0])
+            c_row(k, "Link", d->link, NULL, NULL);
+        if (d->best[0])
+            c_row(k, "Largest picture", d->best, NULL, NULL);
+        if (d->formats[0])
+            c_row(k, "Formats", d->formats, NULL, NULL);
+        if (d->driver[0])
+            c_row(k, "Driver", d->driver, NULL, NULL);
+        g_snprintf(v, sizeof v, "/dev/%s", d->node);
+        c_row(k, "Device", v, NULL, NULL);
+        if (d->number[0])
+            c_row(k, "Hardware number", d->number, NULL, NULL);
+    }
+}
+
+/* The keyboards (their lock lights, the layouts) or the pointing devices (what each is, its buttons, its battery). */
+static void card_input(Card *k, const Model *m, Kind kind)
+{
+    const Config *c = k->c;
+    InKind want = kind == K_KBD ? IN_KEYBOARD : IN_POINTER;
+    const char *first = "";
+    char v[64], label[40];
+    for (int i = m->n_in - 1; i >= 0; i--)
+        if (m->in[i].kind == want)
+            first = m->in[i].name;
+    g_snprintf(v, sizeof v, "%d", kind == K_KBD ? m->n_kbd : m->n_ptr);
+    c_header(k, kind, NULL, kind == K_KBD ? "Keyboard" : "Pointing devices", first, -1, c->accent, kind == K_KBD && m->caps ? "CAPS" : v);
+    for (int i = 0; i < m->n_in; i++) {
+        const InDev *d = &m->in[i];
+        if (d->kind != want)
+            continue;
+        c_row(k, d->name, kind == K_KBD ? d->link : d->type, NULL, NULL);
+        if (kind == K_KBD) {
+            if (d->has_leds) {
+                c_row(k, "   Caps Lock", d->caps ? "On" : "Off", NULL, d->caps ? &c->warn : &k->p.dim);
+                c_row(k, "   Num Lock", d->num ? "On" : "Off", NULL, &k->p.dim);
+            }
+            continue;
+        }
+        int at = 0;
+        v[0] = '\0';
+        if (d->fingers)
+            at = g_snprintf(v, sizeof v, "up to %d fingers", d->fingers);
+        else if (d->buttons)
+            at = g_snprintf(v, sizeof v, "%d buttons", d->buttons);
+        if (d->wheel || d->clickpad)
+            g_snprintf(v + at, sizeof v - (gsize)at, "%s%s", at ? ", " : "", d->wheel ? "wheel" : "clickpad");
+        g_snprintf(label, sizeof label, "   %s", d->link);
+        c_row(k, label, v, NULL, &k->p.dim);
+        if (d->battery >= 0) {
+            g_snprintf(v, sizeof v, "%d %%", d->battery);
+            c_row(k, "   Battery", v, NULL, d->battery <= c->bat_low ? &c->crit : NULL);
+        }
+    }
+    if (kind != K_KBD)
+        return;
+    if (m->layout[0])
+        c_row(k, "Layouts", m->layout, NULL, NULL);
+    gboolean any = FALSE;
+    for (int i = 0; i < m->n_in && c->kbd_buttons; i++) {
+        const InDev *d = &m->in[i];
+        if (d->kind != IN_BUTTON)
+            continue;
+        if (!any)
+            c_section(k, "BUTTONS AND SWITCHES");
+        any = TRUE;
+        c_row(k, d->name, d->state[0] ? d->state : d->link, NULL, d->state[0] ? NULL : &k->p.dim);
+    }
+}
+
+static void card_usb(Card *k, const Model *m)
+{
+    const Config *c = k->c;
+    char v[64], label[48];
+    g_snprintf(v, sizeof v, "%d", m->n_usb_dev);
+    g_snprintf(label, sizeof label, "up to %s", m->usb_fastest);
+    c_header(k, K_USB, NULL, "USB", m->usb_fastest[0] ? label : "", -1, c->accent, v);
+    for (int i = 0; i < m->n_usb; i++) {
+        const UsbDev *d = &m->usb[i];
+        c_row(k, d->name, d->type, NULL, NULL);
+        if (m->n_usb > USB_ROOMY) /* many devices: one row each, so the card stays inside the screen */
+            continue;
+        int at = g_snprintf(v, sizeof v, "%s", d->builtin ? "Built-in" : "Plugged in");
+        if (d->ma > 0)
+            at += g_snprintf(v + at, sizeof v - (gsize)at, " · %d mA", d->ma);
+        g_snprintf(v + at, sizeof v - (gsize)at, " · %s", d->asleep ? "asleep" : "awake");
+        g_snprintf(label, sizeof label, "   %s", d->link);
+        c_row(k, label, v, NULL, &k->p.dim);
+    }
+    c_section(k, "DETAILS");
+    g_snprintf(v, sizeof v, "%d", m->n_usb_dev);
+    c_row(k, "Devices", v, NULL, NULL);
+    g_snprintf(v, sizeof v, "%d", m->n_usb_hub);
+    c_row(k, "Hubs", v, NULL, NULL);
+    g_snprintf(v, sizeof v, "%d", m->n_usb_ctrl);
+    c_row(k, "Controllers", v, NULL, NULL);
+}
+
 static void card_sensors(Card *k, const Model *m)
 {
     const Config *c = k->c;
@@ -1513,6 +1694,10 @@ static double card(cairo_t *cr, const Model *m, const Config *c, const Pal *p, K
     case K_BAT: card_bat(&k, m, i); break;
     case K_BT: card_bt(&k, m, i); break;
     case K_SOUND: card_sound(&k, m); break;
+    case K_CAM: card_cam(&k, m); break;
+    case K_KBD:
+    case K_PTR: card_input(&k, m, kind); break;
+    case K_USB: card_usb(&k, m); break;
     default: card_sensors(&k, m); break;
     }
     if (facts_of(m, kind, i))

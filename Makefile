@@ -63,7 +63,7 @@ devices: build/mystats ## List the devices found
 
 preview: build/mystats ## Paint the panel strip and every popup into PNG files [PREVIEW=folder]
 	@mkdir -p $(PREVIEW) && build/mystats --render-panel $(PREVIEW)/panel.png && \
-	for k in cpu gpu memory disk network bluetooth sound battery sensors; do build/mystats --render-popup $$k $(PREVIEW)/$$k.png || true; done; \
+	for k in cpu gpu memory disk network bluetooth sound usb keyboard pointer camera battery sensors; do build/mystats --render-popup $$k $(PREVIEW)/$$k.png || true; done; \
 	echo "painted into $(PREVIEW)"
 
 release: ## Commit every change and push to main; GitHub Actions tests, bumps, builds and releases [MSG="feat: ..."]

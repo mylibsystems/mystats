@@ -19,9 +19,12 @@
 #define MAX_BTDEV 12
 #define MAX_SND_DEV 6
 #define MAX_SND_STREAM 8
+#define MAX_CAMS 4
+#define MAX_INPUTS 16
+#define MAX_USB 16
 
-typedef enum { K_CPU, K_GPU, K_MEM, K_DISK, K_NET, K_BAT, K_SENS, K_BT, K_SOUND, K_COUNT } Kind;
-extern const char *const KIND_NAMES[K_COUNT]; /* cpu gpu memory disk network battery sensors bluetooth sound */
+typedef enum { K_CPU, K_GPU, K_MEM, K_DISK, K_NET, K_BAT, K_SENS, K_BT, K_SOUND, K_CAM, K_KBD, K_PTR, K_USB, K_COUNT } Kind;
+extern const char *const KIND_NAMES[K_COUNT]; /* cpu gpu memory disk network battery sensors bluetooth sound camera keyboard pointer usb */
 
 /* A ring of the newest HIST_MAX samples. */
 typedef struct {
@@ -214,6 +217,30 @@ typedef struct {
     int n_play, n_rec;
 } Sound;
 
+/* A camera, built in or plugged in. */
+typedef struct {
+    char name[64], node[16], where[12], number[12], driver[20], link[28]; /* node: video0; number: maker:part */
+    char best[20], formats[32];                                          /* its largest picture and its formats, once asked */
+    gboolean in_use, use_known, asked;
+} Cam;
+
+/* A keyboard, a pointing device (mouse, touchpad, trackball, tablet, game controller) or a set of buttons. */
+typedef enum { IN_KEYBOARD, IN_POINTER, IN_BUTTON } InKind;
+typedef struct {
+    char name[56], type[20], link[16], number[12], state[8]; /* state: of a lid, Open or Closed */
+    InKind kind;
+    int input;                      /* N of /sys/class/input/inputN, < 0 = not told */
+    int buttons, fingers, battery;  /* battery: percent, < 0 = none */
+    gboolean wheel, clickpad, has_leds, caps, num;
+} InDev;
+
+/* A device on a USB bus. */
+typedef struct {
+    char port[16], name[64], type[24], link[28], number[12], driver[20];
+    int ma; /* the current it may draw */
+    gboolean asleep, builtin, hub;
+} UsbDev;
+
 typedef struct {
     int pid;
     char name[32];
@@ -238,6 +265,15 @@ typedef struct {
     Bt bt[MAX_BT];
     int n_bt;
     Sound sound;
+    Cam cam[MAX_CAMS];
+    int n_cam;
+    InDev in[MAX_INPUTS];
+    int n_in, n_kbd, n_ptr;
+    gboolean caps;   /* Caps Lock is on, on any keyboard */
+    char layout[24]; /* the keyboard layouts: us,ua */
+    UsbDev usb[MAX_USB];
+    int n_usb, n_usb_dev, n_usb_hub, n_usb_ctrl; /* listed; devices, hubs and controllers in all */
+    char usb_fastest[28];
     Share share[MAX_SHARES];
     int n_share;
     Sensor sens[MAX_SENSORS];
@@ -247,7 +283,7 @@ typedef struct {
     Proc top_cpu[MAX_TOP], top_mem[MAX_TOP];
     int n_top;
     GHashTable *proc_prev;
-    gint64 t_prev, t_sens, t_scan, t_mounts, t_bat, t_dtemp, t_gpu, t_top, t_smart, t_shares, t_tech_cpu, t_tech_mem, t_tech_gpu, t_tech_disk, t_tech_net, t_tech_bt;
+    gint64 t_prev, t_sens, t_scan, t_mounts, t_bat, t_dtemp, t_gpu, t_top, t_smart, t_shares, t_tech_cpu, t_tech_mem, t_tech_gpu, t_tech_disk, t_tech_net, t_tech_bt, t_periph;
     guint64 tick;
     guint64 rev; /* goes up whenever the model changes: what was laid out for one rev holds for it */
 } Model;

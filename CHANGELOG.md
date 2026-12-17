@@ -1,3 +1,9 @@
+## v0.14.1 (2026-12-17)
+
+### Perf
+
+- plugged-in devices are read again only when one comes or goes; mounts are matched to disks without probing
+
 ## v0.14.0 (2026-12-17)
 
 ### Feat

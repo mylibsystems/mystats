@@ -108,10 +108,307 @@ static BtInfo *radio(SlowJob *j, const char *path)
     return NULL;
 }
 
-/* The name and address of each radio and the devices it knows: the paired ones and whatever is
- * connected now, the connected first. */
+/* ------------------------------------------------------------------ what a Bluetooth device is */
+
+/* What the service tells of a device, before it is put in words. */
+typedef struct {
+    BtInfo *owner;
+    char name[56], address[20], icon[32], uuids[600], state[12], track[60];
+    guint32 class;
+    int appearance, battery, signal, codec, volume; /* < 0 = not told (signal: see has_signal) */
+    guint8 conf[16];
+    int n_conf;
+    gboolean connected, paired, trusted, blocked, low_energy, has_signal;
+} BtRaw;
+
+/* The short form of a standard service number: " 110b" of 0000110b-0000-1000-8000-00805f9b34fb. */
+static void add_uuid(BtRaw *r, const char *uuid)
+{
+    gsize at = strlen(r->uuids);
+    if (strlen(uuid) < 36 || g_ascii_strcasecmp(uuid + 8, "-0000-1000-8000-00805f9b34fb") || strncmp(uuid, "0000", 4) ||
+        at + 6 >= sizeof r->uuids)
+        return;
+    r->uuids[at] = ' ';
+    for (int i = 0; i < 4; i++)
+        r->uuids[at + 1 + i] = g_ascii_tolower(uuid[4 + i]);
+    r->uuids[at + 5] = '\0';
+}
+
+static gboolean serves(const BtRaw *r, const char *shorts)
+{
+    char one[8] = " ";
+    for (const char *p = shorts; *p; p += p[4] ? 5 : 4) {
+        memcpy(one + 1, p, 4);
+        one[5] = '\0';
+        if (strstr(r->uuids, one))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* What kind of thing it is. The class a classic device announces says it most exactly; then the picture the
+ * service chose for it; then what a low-energy device says it looks like; then what it serves. */
+static const char *bt_type(const BtRaw *r)
+{
+    static const char *const AV[] = {NULL, "Headset", "Hands-free", NULL, "Microphone", "Speaker", "Headphones", "Portable audio",
+                                     "Car audio", "Set-top box", "Hi-fi audio", "Video recorder", "Video camera", "Camcorder",
+                                     "Monitor", "Display with speaker", "Video conferencing", NULL, "Game or toy"};
+    static const char *const POINT[] = {NULL, "Joystick", "Gamepad", "Remote control", "Sensor", "Drawing tablet", "Card reader",
+                                        "Pen", "Scanner", "Wand"};
+    static const char *const WEAR[] = {NULL, "Watch", "Pager", "Jacket", "Helmet", "Glasses"};
+    static const char *const TOY[] = {NULL, "Toy robot", "Toy vehicle", "Doll", "Game controller", "Game"};
+    static const char *const HEALTH[] = {NULL, "Blood pressure monitor", "Thermometer", "Scale", "Glucose meter", "Pulse oximeter",
+                                         "Heart rate monitor", "Health display", "Step counter"};
+    static const struct { const char *icon, *type; } ICONS[] = {
+        {"audio-headset", "Headset"}, {"audio-headphones", "Headphones"}, {"audio-card", "Audio device"},
+        {"audio-speakers", "Speaker"}, {"input-keyboard", "Keyboard"}, {"input-mouse", "Mouse"}, {"input-gaming", "Gamepad"},
+        {"input-tablet", "Drawing tablet"}, {"phone", "Phone"}, {"computer", "Computer"}, {"camera-photo", "Camera"},
+        {"camera-video", "Video camera"}, {"printer", "Printer"}, {"scanner", "Scanner"}, {"modem", "Modem"},
+        {"network-wireless", "Network device"}, {"video-display", "Display"}, {"multimedia-player", "Media player"}};
+    static const struct { int category; const char *type; } LOOKS[] = {
+        {1, "Phone"}, {2, "Computer"}, {3, "Watch"}, {4, "Clock"}, {5, "Display"}, {6, "Remote control"}, {7, "Glasses"},
+        {8, "Tag"}, {9, "Keyring"}, {10, "Media player"}, {11, "Barcode scanner"}, {12, "Thermometer"},
+        {13, "Heart rate monitor"}, {14, "Blood pressure monitor"}, {16, "Glucose meter"}, {17, "Running sensor"},
+        {18, "Cycling sensor"}, {19, "Control device"}, {20, "Network device"}, {21, "Sensor"}, {22, "Light"}, {23, "Fan"},
+        {24, "Heating or cooling"}, {27, "Access control"}, {28, "Motorized device"}, {29, "Power device"}, {30, "Light source"},
+        {33, "Speaker"}, {34, "Audio source"}, {35, "Motor vehicle"}, {36, "Home appliance"}, {37, "Earbuds"}, {38, "Hearing aid"},
+        {39, "Game controller"}, {49, "Pulse oximeter"}, {50, "Scale"}, {51, "Mobility device"}, {52, "Glucose monitor"},
+        {53, "Insulin pump"}, {81, "Sports sensor"}};
+    static const char *const HID_LOOKS[] = {NULL, "Keyboard", "Mouse", "Joystick", "Gamepad", "Drawing tablet", "Card reader", "Pen",
+                                            "Barcode scanner", "Touchpad", "Presentation remote"};
+#define AT(table, i) ((i) < (int)G_N_ELEMENTS(table) ? table[i] : NULL)
+    int major = (r->class >> 8) & 0x1f, minor = (r->class >> 2) & 0x3f;
+    const char *t = NULL;
+    switch (major) {
+    case 4: t = AT(AV, minor); break;
+    case 5:
+        t = (minor >> 4) == 3 ? "Keyboard with pointer" : (minor >> 4) == 1 ? "Keyboard" : AT(POINT, minor & 0xf);
+        if (!t && (minor >> 4) == 2)
+            t = "Mouse";
+        break;
+    case 6: t = minor & 8 ? "Printer" : minor & 4 ? "Scanner" : minor & 2 ? "Camera" : minor & 1 ? "Display" : NULL; break;
+    case 7: t = AT(WEAR, minor); break;
+    case 8: t = AT(TOY, minor); break;
+    case 9: t = AT(HEALTH, minor); break;
+    default: break;
+    }
+    for (guint i = 0; !t && r->icon[0] && i < G_N_ELEMENTS(ICONS); i++)
+        if (!strcmp(r->icon, ICONS[i].icon))
+            t = ICONS[i].type;
+    if (!t && r->appearance > 0 && (r->appearance >> 6) == 15)
+        t = AT(HID_LOOKS, r->appearance & 0x3f);
+    for (guint i = 0; !t && r->appearance > 0 && i < G_N_ELEMENTS(LOOKS); i++)
+        if ((r->appearance >> 6) == LOOKS[i].category)
+            t = LOOKS[i].type;
+#undef AT
+    if (!t)
+        t = major == 1 ? "Computer" : major == 2 ? "Phone" : major == 3 ? "Network device" : major == 4 ? "Audio device"
+          : major == 5 ? "Input device" : major == 6 ? "Imaging device" : major == 7 ? "Wearable" : major == 8 ? "Toy"
+          : major == 9 ? "Health device" : NULL;
+    if (!t)
+        t = serves(r, "1124 1812") ? "Input device" : serves(r, "110b 110a 111e 1108 184e") ? "Audio device"
+          : serves(r, "180d") ? "Heart rate monitor" : serves(r, "1816") ? "Cycling sensor" : serves(r, "1814") ? "Running sensor"
+          : serves(r, "1809") ? "Thermometer" : serves(r, "181d") ? "Scale" : serves(r, "1810") ? "Blood pressure monitor" : "";
+    return t;
+}
+
+/* What it can do over Bluetooth, by the usual short names, as many as fit. */
+static void bt_profiles(const BtRaw *r, char *out, gsize n)
+{
+    static const struct { const char *uuids, *name; } P[] = {
+        {"110b 110a", "A2DP"}, {"110e 110c", "AVRCP"}, {"111e 111f", "HFP"}, {"1108 1112", "HSP"}, {"1124 1812", "HID"},
+        {"184e 1850 1844", "LE Audio"}, {"1105", "File push"}, {"1106", "Files"}, {"112f 1130", "Phone book"},
+        {"1132 1134", "Messages"}, {"1115 1116", "Network"}, {"1103", "Dial-up"}, {"1101", "Serial"}, {"180d", "Heart rate"},
+        {"1816", "Cycling"}, {"1814", "Running"}, {"1809", "Temperature"}, {"181d", "Weight"}, {"1810", "Blood pressure"},
+        {"180f", "Battery"}};
+    out[0] = '\0';
+    for (guint i = 0; i < G_N_ELEMENTS(P); i++) {
+        if (!serves(r, P[i].uuids) || strlen(out) + strlen(P[i].name) + 3 > n)
+            continue;
+        if (out[0])
+            g_strlcat(out, ", ", n);
+        g_strlcat(out, P[i].name, n);
+    }
+}
+
+/* The name of the audio codec of its link: the standard ones by number, a maker's own by the maker and its number. */
+static const char *bt_codec(const BtRaw *r)
+{
+    static const struct { int vendor, codec; const char *name; } OWN[] = {
+        {0x004f, 0x0001, "aptX"}, {0x000a, 0x0002, "aptX"}, {0x00d7, 0x0024, "aptX HD"}, {0x000a, 0x0001, "FastStream"},
+        {0x00d7, 0x0002, "aptX Low Latency"}, {0x000a, 0x0104, "aptX TWS+"}, {0x00d7, 0x00ad, "aptX Adaptive"},
+        {0x012d, 0x00aa, "LDAC"}, {0x053a, 0x484c, "LHDC"}, {0x053a, 0x4c4c, "LHDC LL"}, {0x053a, 0x4c35, "LHDC 5"},
+        {0x0075, 0x0102, "Samsung HD"}, {0x0075, 0x0103, "Samsung Scalable"}, {0x05f1, 0x1005, "Opus"},
+        {0x00e0, 0x0001, "Opus"}, {0x08a9, 0x0001, "LC3plus"}};
+    switch (r->codec) {
+    case 0x00: return "SBC";
+    case 0x01: return "MP3";
+    case 0x02: return "AAC";
+    case 0x03: return "USAC";
+    case 0x04: return "ATRAC";
+    case 0x06: return "LC3";
+    case 0xff:
+        if (r->n_conf >= 6) {
+            int vendor = r->conf[0] | r->conf[1] << 8, codec = r->conf[4] | r->conf[5] << 8;
+            for (guint i = 0; i < G_N_ELEMENTS(OWN); i++)
+                if (OWN[i].vendor == vendor && OWN[i].codec == codec)
+                    return OWN[i].name;
+        }
+        return "a maker's own codec";
+    default: return "";
+    }
+}
+
+/* SBC says its sampling rate in the first byte of what was agreed. */
+static const char *sbc_rate(const BtRaw *r)
+{
+    if (r->codec != 0 || r->n_conf < 1)
+        return "";
+    return r->conf[0] & 0x10 ? " 48 kHz" : r->conf[0] & 0x20 ? " 44.1 kHz" : r->conf[0] & 0x40 ? " 32 kHz" : r->conf[0] & 0x80 ? " 16 kHz" : "";
+}
+
+static void bt_finish(const BtRaw *r)
+{
+    BtInfo *own = r->owner;
+    if (!own || !(r->paired || r->connected) || own->n_dev >= MAX_BTDEV)
+        return;
+    BtDev *d = &own->dev[own->n_dev++];
+    memset(d, 0, sizeof *d);
+    g_strlcpy(d->name, r->name[0] ? r->name : r->address, sizeof d->name);
+    g_strlcpy(d->address, r->address, sizeof d->address);
+    g_strlcpy(d->type, bt_type(r), sizeof d->type);
+    bt_profiles(r, d->profiles, sizeof d->profiles);
+    d->connected = r->connected;
+    d->paired = r->paired;
+    d->trusted = r->trusted;
+    d->blocked = r->blocked;
+    d->low_energy = r->low_energy;
+    d->battery = r->battery;
+    d->has_signal = r->has_signal;
+    d->signal = r->signal;
+    if (r->connected && r->codec >= 0 && bt_codec(r)[0]) {
+        g_snprintf(d->audio, sizeof d->audio, "%s%s%s", bt_codec(r), sbc_rate(r), !strcmp(r->state, "active") ? ", playing" : "");
+        if (r->volume >= 0) {
+            char vol[20];
+            g_snprintf(vol, sizeof vol, ", volume %d %%", (int)(r->volume * 100.0 / 127 + 0.5));
+            g_strlcat(d->audio, vol, sizeof d->audio);
+        }
+    }
+    if (r->connected)
+        g_strlcpy(d->track, r->track, sizeof d->track);
+}
+
+/* dev_40_ED_98_1B_33_5B at the end of a path is the device 40:ED:98:1B:33:5B. */
+static void address_of(const char *path, char *out, gsize n)
+{
+    const char *dev = strstr(path, "/dev_");
+    out[0] = '\0';
+    if (!dev)
+        return;
+    g_strlcpy(out, dev + 5, n);
+    out[strcspn(out, "/")] = '\0';
+    for (char *p = out; *p; p++)
+        if (*p == '_')
+            *p = ':';
+}
+
+#define BT_RAWS (MAX_BT * MAX_BTDEV * 2)
+static BtRaw *raw_of(BtRaw *raws, int n, const char *address)
+{
+    for (int i = 0; i < n; i++)
+        if (address[0] && !strcmp(raws[i].address, address))
+            return &raws[i];
+    return NULL;
+}
+
+static void bt_sort(SlowJob *j)
+{
+    for (int i = 0; i < j->n_bt; i++)
+        qsort(j->bt_of[i].dev, (size_t)j->bt_of[i].n_dev, sizeof(BtDev), by_connection);
+}
+
+static char fake_root[256];
+void slow_set_root(const char *r)
+{
+    g_strlcpy(fake_root, r ? r : "", sizeof fake_root);
+}
+
+/* Tests: the service's answers as a file. A group named as a radio tells of the radio; any other group is a
+ * device, of the radio its `adapter` names. */
+static void fake_bluez(SlowJob *j)
+{
+    char file[300];
+    static BtRaw raws[BT_RAWS];
+    memset(j->bt_of, 0, sizeof j->bt_of);
+    g_snprintf(file, sizeof file, "%s/bluez.ini", fake_root);
+    GKeyFile *kf = g_key_file_new();
+    if (g_key_file_load_from_file(kf, file, G_KEY_FILE_NONE, NULL)) {
+        gsize n = 0;
+        char **groups = g_key_file_get_groups(kf, &n);
+#define TEXT(key, out) G_STMT_START { char *v = g_key_file_get_string(kf, groups[g], key, NULL); if (v) g_strlcpy(out, v, sizeof out); g_free(v); } G_STMT_END
+#define NUM(key, fallback) (g_key_file_has_key(kf, groups[g], key, NULL) ? (int)g_ascii_strtoll(g_key_file_get_value(kf, groups[g], key, NULL), NULL, 0) : (fallback))
+#define FLAG(key) g_key_file_get_boolean(kf, groups[g], key, NULL)
+        for (gsize g = 0; g < n && g < BT_RAWS; g++) {
+            char adapter[32] = "", uuids[900] = "", conf[64] = "";
+            BtRaw *r = &raws[g];
+            memset(r, 0, sizeof *r);
+            TEXT("adapter", adapter);
+            if (!adapter[0]) {
+                BtInfo *own = radio(j, groups[g]);
+                if (own) {
+                    TEXT("name", own->name);
+                    TEXT("address", own->address);
+                    own->version = NUM("version", 0);
+                    own->pairable = FLAG("pairable");
+                    own->discoverable = FLAG("discoverable");
+                    own->discovering = FLAG("discovering");
+                }
+                continue;
+            }
+            r->owner = radio(j, adapter);
+            TEXT("name", r->name);
+            TEXT("address", r->address);
+            TEXT("icon", r->icon);
+            TEXT("state", r->state);
+            TEXT("track", r->track);
+            TEXT("uuids", uuids);
+            TEXT("configuration", conf);
+            r->class = (guint32)NUM("class", 0);
+            r->appearance = NUM("appearance", -1);
+            r->battery = NUM("battery", -1);
+            r->codec = NUM("codec", -1);
+            r->volume = NUM("volume", -1);
+            r->has_signal = g_key_file_has_key(kf, groups[g], "signal", NULL);
+            r->signal = NUM("signal", 0);
+            r->connected = FLAG("connected");
+            r->paired = FLAG("paired");
+            r->trusted = FLAG("trusted");
+            r->blocked = FLAG("blocked");
+            r->low_energy = FLAG("low_energy");
+            for (char *u = strtok(uuids, "; "); u; u = strtok(NULL, "; "))
+                add_uuid(r, u);
+            for (gsize i = 0; i + 1 < strlen(conf) && r->n_conf < (int)sizeof r->conf; i += 2)
+                r->conf[r->n_conf++] = (guint8)(g_ascii_xdigit_value(conf[i]) << 4 | g_ascii_xdigit_value(conf[i + 1]));
+            bt_finish(r);
+        }
+#undef TEXT
+#undef NUM
+#undef FLAG
+        g_strfreev(groups);
+    }
+    g_key_file_free(kf);
+    bt_sort(j);
+}
+
+/* The name and address of each radio and the devices it knows: the paired ones and whatever is connected now, the
+ * connected first; of each what it is, what it can do, and of its audio link the codec and whether it plays. */
 static void ask_bluez(GDBusConnection *bus, SlowJob *j)
 {
+    static BtRaw raws[BT_RAWS];
+    int n_raw = 0;
+    /* an audio link and a player are things of their own, each naming its device */
+    struct { char address[20], state[12], track[60]; int codec, volume, n_conf; guint8 conf[16]; gboolean link; } side[BT_RAWS];
+    int n_side = 0;
     memset(j->bt_of, 0, sizeof j->bt_of);
     GVariant *answer = call(bus, "org.bluez", "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", NULL,
                             "(a{oa{sa{sv}}})");
@@ -123,9 +420,8 @@ static void ask_bluez(GDBusConnection *bus, SlowJob *j)
     while (g_variant_iter_next(objects, "{&oa{sa{sv}}}", &path, &interfaces)) {
         const char *interface;
         GVariant *props;
-        BtDev dev = {.battery = -1};
-        BtInfo *owner = NULL;
-        gboolean is_device = FALSE, paired = FALSE;
+        BtRaw dev = {.battery = -1, .codec = -1, .volume = -1, .appearance = -1};
+        gboolean is_device = FALSE, classic = FALSE, le = FALSE;
         while (g_variant_iter_next(interfaces, "{&s@a{sv}}", &interface, &props)) {
             const char *text = NULL;
             BtInfo *own = !strcmp(interface, "org.bluez.Adapter1") ? radio(j, path) : NULL;
@@ -141,28 +437,106 @@ static void ask_bluez(GDBusConnection *bus, SlowJob *j)
                 if (g_variant_lookup(props, "Version", "y", &version))
                     own->version = version;
             } else if (!strcmp(interface, "org.bluez.Device1")) {
+                gint16 rssi = 0;
+                guint16 looks = 0;
+                GVariantIter *uuids = NULL;
                 is_device = TRUE;
-                if (g_variant_lookup(props, "Alias", "&s", &text) || g_variant_lookup(props, "Address", "&s", &text))
+                if (g_variant_lookup(props, "Alias", "&s", &text) || g_variant_lookup(props, "Name", "&s", &text))
                     g_strlcpy(dev.name, text, sizeof dev.name);
+                if (g_variant_lookup(props, "Address", "&s", &text))
+                    g_strlcpy(dev.address, text, sizeof dev.address);
+                if (g_variant_lookup(props, "Icon", "&s", &text))
+                    g_strlcpy(dev.icon, text, sizeof dev.icon);
+                if (g_variant_lookup(props, "AddressType", "&s", &text))
+                    le |= !strcmp(text, "random");
+                g_variant_lookup(props, "Class", "u", &dev.class);
+                if (g_variant_lookup(props, "Appearance", "q", &looks))
+                    dev.appearance = looks;
                 g_variant_lookup(props, "Connected", "b", &dev.connected);
-                g_variant_lookup(props, "Paired", "b", &paired);
+                g_variant_lookup(props, "Paired", "b", &dev.paired);
+                g_variant_lookup(props, "Trusted", "b", &dev.trusted);
+                g_variant_lookup(props, "Blocked", "b", &dev.blocked);
+                if (g_variant_lookup(props, "RSSI", "n", &rssi)) {
+                    dev.has_signal = TRUE;
+                    dev.signal = rssi;
+                }
+                if (g_variant_lookup(props, "UUIDs", "as", &uuids)) {
+                    while (g_variant_iter_next(uuids, "&s", &text))
+                        add_uuid(&dev, text);
+                    g_variant_iter_free(uuids);
+                }
                 if (g_variant_lookup(props, "Adapter", "&o", &text))
-                    owner = radio(j, text);
+                    dev.owner = radio(j, text);
             } else if (!strcmp(interface, "org.bluez.Battery1")) {
                 guchar percent = 0;
                 if (g_variant_lookup(props, "Percentage", "y", &percent))
                     dev.battery = percent;
+            } else if (!strcmp(interface, "org.bluez.BREDR1")) {
+                classic = TRUE;
+            } else if (!strcmp(interface, "org.bluez.LE1")) {
+                le = TRUE;
+            } else if (!strcmp(interface, "org.bluez.MediaTransport1") && n_side < BT_RAWS) {
+                guchar codec = 0;
+                guint16 volume = 0;
+                GVariant *conf = g_variant_lookup_value(props, "Configuration", G_VARIANT_TYPE_BYTESTRING);
+                memset(&side[n_side], 0, sizeof side[0]);
+                side[n_side].link = TRUE;
+                side[n_side].codec = g_variant_lookup(props, "Codec", "y", &codec) ? codec : -1;
+                side[n_side].volume = g_variant_lookup(props, "Volume", "q", &volume) ? volume : -1;
+                if (g_variant_lookup(props, "State", "&s", &text))
+                    g_strlcpy(side[n_side].state, text, sizeof side[0].state);
+                if (conf) {
+                    gsize len = 0;
+                    const guint8 *bytes = g_variant_get_fixed_array(conf, &len, 1);
+                    side[n_side].n_conf = (int)MIN(len, sizeof side[0].conf);
+                    memcpy(side[n_side].conf, bytes, (size_t)side[n_side].n_conf);
+                    g_variant_unref(conf);
+                }
+                address_of(path, side[n_side].address, sizeof side[0].address);
+                n_side++;
+            } else if (!strcmp(interface, "org.bluez.MediaPlayer1") && n_side < BT_RAWS) {
+                GVariant *track = g_variant_lookup_value(props, "Track", G_VARIANT_TYPE("a{sv}"));
+                const char *title = NULL, *artist = NULL, *status = "";
+                memset(&side[n_side], 0, sizeof side[0]);
+                g_variant_lookup(props, "Status", "&s", &status);
+                if (track) {
+                    g_variant_lookup(track, "Title", "&s", &title);
+                    g_variant_lookup(track, "Artist", "&s", &artist);
+                    if (title && title[0] && !strcmp(status, "playing"))
+                        g_snprintf(side[n_side].track, sizeof side[0].track, "%s%s%s", title, artist && artist[0] ? " · " : "",
+                                   artist ? artist : "");
+                    g_variant_unref(track);
+                }
+                address_of(path, side[n_side].address, sizeof side[0].address);
+                n_side++;
             }
             g_variant_unref(props);
         }
         g_variant_iter_free(interfaces);
-        if (is_device && owner && (paired || dev.connected) && owner->n_dev < MAX_BTDEV)
-            owner->dev[owner->n_dev++] = dev;
+        if (is_device && n_raw < BT_RAWS) {
+            dev.low_energy = le && !classic;
+            raws[n_raw++] = dev;
+        }
     }
     g_variant_iter_free(objects);
     g_variant_unref(answer);
-    for (int i = 0; i < j->n_bt; i++)
-        qsort(j->bt_of[i].dev, (size_t)j->bt_of[i].n_dev, sizeof(BtDev), by_connection);
+    for (int i = 0; i < n_side; i++) {
+        BtRaw *r = raw_of(raws, n_raw, side[i].address);
+        if (!r)
+            continue;
+        if (side[i].link && (r->codec < 0 || !strcmp(side[i].state, "active"))) { /* of two links the one that plays */
+            r->codec = side[i].codec;
+            r->volume = side[i].volume;
+            r->n_conf = side[i].n_conf;
+            memcpy(r->conf, side[i].conf, sizeof r->conf);
+            g_strlcpy(r->state, side[i].state, sizeof r->state);
+        } else if (!side[i].link && side[i].track[0]) {
+            g_strlcpy(r->track, side[i].track, sizeof r->track);
+        }
+    }
+    for (int i = 0; i < n_raw; i++)
+        bt_finish(&raws[i]);
+    bt_sort(j);
 }
 
 /* ------------------------------------------------------------------ the devices */
@@ -295,12 +669,15 @@ static void run(SlowJob *j)
         ask_shares(j);
     for (int i = 0; i < j->n_temps; i++)
         j->temp[i] = number_in(j->temp_path[i]);
-    GDBusConnection *bus = j->smart || j->bluez ? system_bus() : NULL;
+    /* a test's made-up machine has no services: its radio's devices come from a file, its disks tell no health */
+    GDBusConnection *bus = (j->smart || j->bluez) && !fake_root[0] ? system_bus() : NULL;
     if (bus && j->smart)
         ask_smart(bus, j);
     else if (j->smart)
         memset(j->smart_of, 0, sizeof j->smart_of);
-    if (bus && j->bluez)
+    if (j->bluez && fake_root[0])
+        fake_bluez(j);
+    else if (bus && j->bluez)
         ask_bluez(bus, j);
     else if (j->bluez)
         memset(j->bt_of, 0, sizeof j->bt_of);

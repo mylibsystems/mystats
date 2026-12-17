@@ -40,6 +40,7 @@ static int n_share_space;
 
 void collect_set_root(const char *r)
 {
+    slow_set_root(r);
     g_strlcpy(root, r ? r : "", sizeof root);
 }
 
@@ -1285,7 +1286,7 @@ static void collect_bt(Model *m, double dt, gboolean rates, gboolean detail)
             m->bt[at].links++;
     }
     DROP_UNSEEN(m->bt, m->n_bt);
-    if (!root[0] && m->n_bt && (detail || fresh))
+    if (m->n_bt && (detail || fresh)) /* a test's machine answers from a file: slow_set_root */
         ask.bluez = TRUE;
 }
 
@@ -2164,6 +2165,15 @@ void model_dump(const Model *m, const Config *c, GString *o)
         g_string_append_printf(o, "bluetooth.%s.on=%d\nbluetooth.%s.links=%d\nbluetooth.%s.visible=%d\nbluetooth.%s.rx_bps=%.0f\nbluetooth.%s.tx_bps=%.0f\nbluetooth.%s.model=%s\n", m->bt[i].id,
                                m->bt[i].on, m->bt[i].id, m->bt[i].links, m->bt[i].id, model_visible(m, c, K_BT, i), m->bt[i].id,
                                m->bt[i].rx_bps, m->bt[i].id, m->bt[i].tx_bps, m->bt[i].id, m->bt[i].model);
+    for (int i = 0; i < m->n_bt; i++)
+        for (int j = 0; j < m->bt[i].info.n_dev; j++) {
+            const BtDev *d = &m->bt[i].info.dev[j];
+            g_string_append_printf(o, "bluetooth.%s.device.%s=%s|%s|%s|%s|battery %d|%s|%s\n", m->bt[i].id, d->name,
+                                   d->blocked ? "blocked" : d->connected ? "connected" : "not connected", d->type, d->profiles,
+                                   d->audio, d->battery, d->track, d->low_energy ? "low energy" : "classic");
+            if (d->has_signal)
+                g_string_append_printf(o, "bluetooth.%s.device.%s.signal=%d\n", m->bt[i].id, d->name, d->signal);
+        }
     for (int i = 0; i < m->n_share; i++) {
         const Share *s = &m->share[i];
         g_string_append_printf(o, "share.%d=%s %s %s %s answered=%d sized=%d\n", i, s->path, s->name, s->proto, s->server, s->ok,

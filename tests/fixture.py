@@ -23,6 +23,8 @@ def link(root, path, target):
 
 
 def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, bluetooth_off=False, patches_off=False):
+    # what the Bluetooth service tells of the radio and its devices
+    write(root, "/bluez.ini", '[hci0]\nname=fake-laptop\naddress=AA:BB:CC:00:00:01\nversion=6\npairable=true\n\n[buds]\nadapter=hci0\nname=Fake Buds\naddress=11:22:33:44:55:66\nclass=0x240418\nicon=audio-headphones\nconnected=true\npaired=true\ntrusted=true\nbattery=80\nuuids=0000110b-0000-1000-8000-00805f9b34fb;0000110e-0000-1000-8000-00805f9b34fb;0000111e-0000-1000-8000-00805f9b34fb;00001200-0000-1000-8000-00805f9b34fb\ncodec=255\nconfiguration=d70000002400\nstate=active\nvolume=100\ntrack=Song · Artist\n\n[keys]\nadapter=hci0\nname=Fake Keys\naddress=11:22:33:44:55:77\nclass=0x000540\npaired=true\nuuids=00001124-0000-1000-8000-00805f9b34fb\n\n[band]\nadapter=hci0\nname=Fake Band\naddress=11:22:33:44:55:88\nappearance=0x00C1\nlow_energy=true\nconnected=true\npaired=true\nsignal=-60\nuuids=0000180d-0000-1000-8000-00805f9b34fb;0000180f-0000-1000-8000-00805f9b34fb;6e400001-b5a3-f393-e0a9-e50e24dcca9e\n\n[boom]\nadapter=hci0\nname=Fake Boom\naddress=11:22:33:44:55:99\nclass=0x240414\nconnected=true\npaired=true\nuuids=0000110b-0000-1000-8000-00805f9b34fb\ncodec=0\nconfiguration=21150235\nstate=idle\n\n[stranger]\nadapter=hci0\nname=Somebody Else\naddress=11:22:33:44:55:AA\nclass=0x5a020c\n')
     # what the card accelerates, as the helper keeps it
     write(root, "/cache/mystats/gpu-1002-1234.caps", "# 1|test|0\nOpenGL=4.6\nOpenGL ES=3.1\nVulkan=not supported\n"
           "Video decoding=H.264, MPEG-2, VC-1\nVideo encoding=not supported\nbroken line\n=no label\n")

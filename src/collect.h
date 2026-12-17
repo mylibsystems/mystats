@@ -43,6 +43,7 @@ void slow_background(void (*done)(gpointer), gpointer data);
 void slow_wait(void); /* until the running job is done */
 void slow_test_delay(const char *path, double seconds); /* tests: a network disk that takes this long to answer */
 void collect_set_root(const char *root); /* tests: read /proc and /sys under this folder */
+void slow_set_root(const char *root);    /* tests: the Bluetooth service's answers come from <root>/bluez.ini */
 void collect_set_dt(double seconds);     /* tests: the time between two samples */
 
 int model_count(const Model *m, Kind kind);

@@ -112,6 +112,20 @@ class CollectTest(Machine):
         self.assertNotIn("gpu.card0.tech.HARDWARE.PCIe link", d)
         self.assertNotIn("gpu.card0.tech.DISPLAYS.LVDS-1", d)
 
+    def test_the_bluetooth_devices(self):
+        # each device a radio knows: what it is, what it can do, and of a connected one its audio link
+        self.machine()
+        d = self.dump()
+        dev = {k.split(".device.")[1]: v for k, v in d.items() if k.startswith("bluetooth.hci0.device.")}
+        self.assertEqual(dev["Fake Buds"], "connected|Headphones|A2DP, AVRCP, HFP|aptX HD, playing, volume 79 %|battery 80|Song · Artist|classic")
+        self.assertEqual(dev["Fake Boom"], "connected|Speaker|A2DP|SBC 44.1 kHz|battery -1||classic")
+        self.assertEqual(dev["Fake Band"], "connected|Watch|Heart rate, Battery||battery -1||low energy")
+        self.assertEqual(dev["Fake Band.signal"], "-60")
+        self.assertEqual(dev["Fake Keys"], "not connected|Keyboard|HID||battery -1||classic")
+        self.assertNotIn("Somebody Else", dev)                   # neither paired nor connected
+        # the connected ones first, then by name
+        self.assertEqual([k for k in dev if "." not in k], ["Fake Band", "Fake Boom", "Fake Buds", "Fake Keys"])
+
     def test_what_the_graphics_card_accelerates(self):
         # the answer its drivers gave once is kept in a file; the card shows the rows as they are
         self.machine()

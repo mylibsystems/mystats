@@ -148,7 +148,14 @@ typedef struct {
 typedef struct {
     char name[56];
     gboolean connected;
-    int battery; /* percent, < 0 = not told */
+    int battery;       /* percent, < 0 = not told */
+    char type[24];     /* what it is: Headphones, Keyboard, Phone ...; "" = it does not tell */
+    char address[20];
+    char profiles[60]; /* what it can do over Bluetooth: A2DP, HFP, HID ... */
+    char audio[56];    /* its audio link now: the codec, whether it plays, its volume; "" = none */
+    char track[60];    /* what it plays, as it tells */
+    gboolean paired, trusted, blocked, low_energy, has_signal;
+    int signal;        /* dBm, when has_signal */
 } BtDev;
 
 /* What the Bluetooth service tells of a radio. */

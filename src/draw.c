@@ -1300,8 +1300,24 @@ static void card_bt(Card *k, const Model *m, int i)
             if (d->connected && d->battery >= 0)
                 g_snprintf(v, sizeof v, "Connected · %d %%", d->battery);
             else
-                g_strlcpy(v, d->connected ? "Connected" : "Not connected", sizeof v);
+                g_strlcpy(v, d->blocked ? "Blocked" : d->connected ? "Connected" : "Not connected", sizeof v);
             c_row(k, d->name, v, NULL, d->connected ? &c->ok : &k->p.dim);
+            /* under its name: what it is and what it can do; of one that is connected also its audio and signal */
+            if (d->type[0] || d->profiles[0]) {
+                char what[40];
+                g_snprintf(what, sizeof what, "   %s%s", d->type[0] ? d->type : "Can do", d->low_energy ? ", low energy" : "");
+                c_row(k, what, d->profiles[0] ? d->profiles : d->paired ? "Paired" : "", NULL, &k->p.dim);
+            }
+            if (!d->connected)
+                continue;
+            if (d->audio[0])
+                c_row(k, "   Audio", d->audio, NULL, NULL);
+            if (d->track[0])
+                c_row(k, "   Playing", d->track, NULL, NULL);
+            if (d->has_signal) {
+                g_snprintf(v, sizeof v, "%d dBm", d->signal);
+                c_row(k, "   Signal", v, NULL, NULL);
+            }
         }
     }
 }

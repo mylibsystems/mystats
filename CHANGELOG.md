@@ -1,3 +1,9 @@
+## v0.8.0 (2026-12-17)
+
+### Feat
+
+- every device by its real model: the drive inside a USB box, the network adapters, the Bluetooth radio
+
 ## v0.7.2 (2026-12-17)
 
 ### Fix

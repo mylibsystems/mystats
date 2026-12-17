@@ -57,7 +57,7 @@ const ConfigDefault CONFIG_DEFAULTS[] = {
     {"battery", "every_s", "10"},
     {"sensors", "enabled", "true"},
     {"sensors", "widgets", "icon;mini"},
-    {"sensors", "sensor", "cpu"},
+    {"sensors", "sensor", "hottest"},
     {"sensors", "every_s", "4"},
     {"sensors", "rescan_s", "30"},
     {"bluetooth", "enabled", "true"},

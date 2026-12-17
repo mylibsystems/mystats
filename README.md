@@ -98,7 +98,7 @@ whenever it changes. `mystats --defaults` prints every key with its default.
 | `bluetooth` | `show_off` (false: a radio that is switched off is not shown) |
 | `sound` | `programs` (true: the popup lists the programs playing and recording now) |
 | `battery` | `show_percent`, `every_s` |
-| `sensors` | `sensor` (the one on the panel: `cpu`, `hottest`, `average`, or a sensor's name), `every_s`, `rescan_s` |
+| `sensors` | `sensor` (the one on the panel: `hottest` by default, `cpu`, `average`, or a sensor's name; the settings window lists them), `every_s`, `rescan_s` |
 | `devices` | `hidden` (devices switched off for good, like `disk:sdb;network:tun0`) |
 | `thresholds` | `load_warn`, `load_critical`, `temp_warn`, `temp_critical`, `battery_low` |
 | `colors` | `accent`, `second`, `ok`, `warn`, `critical` |

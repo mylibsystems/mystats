@@ -64,7 +64,7 @@ PAGES = [
         ("Look", [
             ("general", "theme", "Popup colours", "auto follows the panel: a dark panel gets a dark popup.", "combo", ["auto", "dark", "light"]),
             ("general", "popup", "A click opens", "device: the clicked device alone. kind: it and the others of its kind, side by side. combined: every device at once.", "combo", ["device", "kind", "combined"]),
-            ("general", "font", "Font", "A font family, like Noto Sans. Empty takes the system's.", "entry", None),
+            ("general", "font", "Font", "Of the panel item and the popup.", "pick", "fonts"),
         ]),
         ("Order", [
             ("general", "order", "Order on the panel", "From left to right. The arrows move a row.", "chooser", KINDS),
@@ -99,7 +99,7 @@ PAGES = [
     kind_page("memory"),
     kind_page("disk", [
         ("Which disks", [
-            ("disk", "ignore", "Never shown", "Device names that start with one of these, separated by semicolons.", "entry", None),
+            ("disk", "ignore", "Never shown", "Disks whose device name starts with a ticked one. Another name is added in the box under the list.", "set", "disks"),
         ]),
         ("How often", [
             ("disk", "mounts_every_s", "Free space read every, seconds", "", "spin", (1, 3600)),
@@ -114,7 +114,7 @@ PAGES = [
         ("Which networks", [
             ("network", "show_inactive", "Show networks without a link", "Off: Wi-Fi switched off or a cable pulled out leaves the panel until it is back.", "switch", None),
             ("network", "show_software", "VPNs as items of their own", "Off: a VPN or tunnel is no device; it is listed on the card of the network it runs over.", "switch", None),
-            ("network", "ignore", "Never shown", "Interface names that start with one of these, separated by semicolons.", "entry", None),
+            ("network", "ignore", "Never shown", "Networks whose interface name starts with a ticked one. Another name is added in the box under the list.", "set", "networks"),
             ("network", "unit", "Speeds in", "bytes: MB/s. bits: Mb/s, as providers sell it.", "combo", ["bytes", "bits"]),
         ]),
         ("Network disks", [
@@ -140,7 +140,7 @@ PAGES = [
     ]),
     kind_page("sensors", [
         ("Which temperature the panel shows", [
-            ("sensors", "sensor", "Sensor", "cpu, hottest, average, or a sensor's name as the popup lists it.", "entry", None),
+            ("sensors", "sensor", "Temperature on the panel", "The sensors this computer has now are listed.", "pick", "sensors"),
         ]),
         ("How often", [
             ("sensors", "every_s", "Read every, seconds", "", "spin", (1, 3600)),
@@ -242,6 +242,68 @@ def devices(run=subprocess.run):
     except (OSError, subprocess.TimeoutExpired):
         return []
     return [tuple(line.split("\t")[:2]) for line in out.splitlines() if line.count("\t") >= 2]
+
+
+SENSOR_PICKS = [("cpu", "Processor"), ("hottest", "The hottest sensor"), ("average", "Average of all sensors")]
+
+
+def sensor_choices(run=subprocess.run):
+    """[(value, label)]: the three summaries, then every temperature sensor the plugin reads now."""
+    try:
+        out = run([CLI, "--dump", "--samples", "1"], capture_output=True, text=True, timeout=20, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        out = ""
+    names = []
+    for line in out.splitlines():
+        key, _, value = line.partition("=")
+        if not key.startswith("sensors.C."):
+            continue
+        try:
+            reads = float(value) > 0
+        except ValueError:
+            reads = False
+        name = key[len("sensors.C."):]
+        if name.lower() not in dict(SENSOR_PICKS) and name not in [n for n, _label in names]:
+            names.append((name, name if reads else name + " (not reading now)"))  # a device that sleeps
+    return SENSOR_PICKS + names
+
+
+def font_choices():
+    """[(value, label)]: the system's font (an empty setting), then every font family installed."""
+    try:
+        import gi
+        gi.require_version("PangoCairo", "1.0")
+        from gi.repository import PangoCairo
+        names = sorted({f.get_name() for f in PangoCairo.FontMap.get_default().list_families()}, key=str.lower)
+    except Exception:  # no font library to ask: the system's font alone
+        names = []
+    return [("", "The system's font")] + [(n, n) for n in names]
+
+
+# what the "Never shown" lists suggest: the kinds of device nobody wants on a panel, by the start of their name
+IGNORE_PICKS = {
+    "disks": [("loop", "loop: disk images, snap packages"), ("ram", "ram: disks in memory"), ("zram", "zram: compressed swap in memory"),
+              ("sr", "sr: CD and DVD drives"), ("dm-", "dm-: encrypted and LVM volumes"), ("md", "md: software RAID"),
+              ("nbd", "nbd: network block devices"), ("fd", "fd: floppy drives")],
+    "networks": [("lo", "lo: the computer talking to itself"), ("docker", "docker: containers"), ("veth", "veth: container links"),
+                 ("virbr", "virbr: virtual machines"), ("br-", "br-: bridges")],
+}
+
+
+def present(kind, run=subprocess.run):
+    """The names of the devices of one kind the plugin shows now: sda, enp5s0."""
+    return [ident.split(":", 1)[1] for ident, _name in devices(run) if ident.startswith(kind + ":")]
+
+
+def choices(which, run=subprocess.run):
+    """What a "pick" or "set" row offers: [(value, label)], found on this computer when the window opens."""
+    if which == "sensors":
+        return sensor_choices(run)
+    if which == "fonts":
+        return font_choices()
+    fixed = IGNORE_PICKS[which]
+    here = present("disk" if which == "disks" else "network", run)
+    return fixed + [(n, n + ": here now") for n in here if n not in dict(fixed)]
 
 
 def hidden_list(text):
@@ -355,6 +417,79 @@ def main():
                 w.append_text(o)
             w.set_active(options.index(value))
             w.connect("changed", lambda c: changed(section, key, c.get_active_text()))
+            return w
+        if kind == "pick":  # one of what this computer has: never typed by hand
+            options = list(choices(extra))
+            if value not in [v for v, _label in options]:
+                options.append((value, value))  # what the file holds stays selectable, even if it is gone now
+            w = Gtk.ComboBoxText()
+            for _v, label in options:
+                w.append_text(label)
+            w.set_active([v for v, _label in options].index(value))
+            w.connect("changed", lambda c: changed(section, key, options[c.get_active()][0]))
+            return w
+        if kind == "set":  # several of a list of suggestions; another is typed or picked in the editable box under it
+            chosen = hidden_list(value)
+            offered = list(choices(extra))
+            offered += [(v, v) for v in chosen if v not in [o for o, _label in offered]]
+            checks = []
+            summary = Gtk.Label(xalign=0)
+            w = Gtk.MenuButton()
+            w.add(summary)
+            pop = Gtk.Popover()
+            w.set_popover(pop)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=10)
+            ticks = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+
+            def picked():
+                return [v for v, c in checks if c.get_active()]
+
+            def show_summary():
+                text = ", ".join(picked()) or "Nothing"
+                summary.set_text(text if len(text) <= 30 else text[:29] + "…")
+
+            def report(*_args):
+                show_summary()
+                changed(section, key, ";".join(picked()))
+
+            def add(v, label, on):
+                c = Gtk.CheckButton(label=label, active=on)
+                c.connect("toggled", report)
+                checks.append((v, c))
+                ticks.pack_start(c, False, False, 0)
+                c.show()
+
+            for v, label in offered:
+                add(v, label, v in chosen)
+            other = Gtk.ComboBoxText.new_with_entry()
+            for v, _label in offered[len(IGNORE_PICKS[extra]):]:
+                other.append_text(v)
+            other.get_child().set_placeholder_text("Another name")
+            other.get_child().set_width_chars(16)
+            button = Gtk.Button(label="Add")
+
+            def add_other(*_args):
+                text = other.get_child().get_text().strip().replace(";", "")
+                if not text:
+                    return
+                for v, c in checks:
+                    if v == text:
+                        c.set_active(True)
+                        break
+                else:
+                    add(text, text, True)
+                    report()
+                other.get_child().set_text("")
+            button.connect("clicked", add_other)
+            other.get_child().connect("activate", add_other)
+            line = Gtk.Box(spacing=6)
+            line.pack_start(other, True, True, 0)
+            line.pack_start(button, False, False, 0)
+            box.pack_start(ticks, False, False, 0)
+            box.pack_start(line, False, False, 0)
+            box.show_all()
+            pop.add(box)
+            show_summary()
             return w
         if kind == "spin":
             try:

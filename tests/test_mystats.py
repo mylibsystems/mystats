@@ -359,7 +359,7 @@ class CollectTest(Machine):
     def test_the_sensors(self):
         self.machine()
         d = self.dump()
-        self.assertEqual(d["sensors.main"], "61.0")
+        self.assertEqual(d["sensors.main"], "80.0")              # the hottest sensor, unless the settings name another
         self.assertEqual(d["sensors.C.CPU Core 0"], "59.0")
         self.assertEqual(d["sensors.C.Thermal zone 1"], "-1.0")  # 127 °C: nothing is connected there
         self.assertEqual(d["sensors.C.Thermal zone 2"], "80.0")
@@ -368,8 +368,8 @@ class CollectTest(Machine):
 
     def test_the_sensor_on_the_panel_is_a_setting(self):
         self.machine()
-        self.set(sensors={"sensor": "hottest"})
-        self.assertEqual(self.dump()["sensors.main"], "80.0")
+        self.set(sensors={"sensor": "cpu"})
+        self.assertEqual(self.dump()["sensors.main"], "61.0")
         self.set(sensors={"sensor": "Disk sda"})
         self.assertEqual(self.dump()["sensors.main"], "33.0")
 
@@ -496,13 +496,34 @@ class SettingsWindowTest(unittest.TestCase):
                 self.assertTrue(extra[0] <= int(value) <= extra[1], where)
             elif kind == "combo":
                 self.assertIn(value, extra, where)
+            elif kind == "pick":
+                self.assertIn(value, [v for v, _label in ui.choices(extra)], where)
+            elif kind == "set":
+                for name in value.split(";"):
+                    self.assertIn(name, [v for v, _label in ui.choices(extra)], where)
             elif kind == "chooser":
                 for name in value.split(";"):
                     self.assertIn(name, extra, where)
             elif kind == "color":
                 self.assertRegex(value, r"^#[0-9A-F]{6}$", where)
             else:
-                self.assertEqual(kind, "entry", where)
+                self.fail(where + ": a setting is chosen from a list, never typed into a bare text field")
+
+    def test_the_sensor_and_the_font_are_picked_from_what_the_computer_has(self):
+        class Out:
+            stdout = "cpu.temp=50.0\nsensors.main=50.0\nsensors.C.CPU=50.0\nsensors.C.Disk sda=36.0\nsensors.C.Asleep=-1.0\nsensors.R.Fan=900\n"
+        picks = ui.sensor_choices(run=lambda *a, **k: Out)
+        self.assertEqual([v for v, _ in picks], ["cpu", "hottest", "average", "Disk sda", "Asleep"])
+        self.assertEqual(picks[-1][1], "Asleep (not reading now)")                 # a device that sleeps can still be chosen
+        self.assertEqual(picks[0][1], "Processor")
+        self.assertEqual(ui.font_choices()[0], ("", "The system's font"))
+
+        class Devices:
+            stdout = "disk:sda\tHard disk\tshown\nnetwork:enp5s0\tEthernet\tshown\n"
+        disks = ui.choices("disks", run=lambda *a, **k: Devices)
+        self.assertEqual(disks[0][0], "loop")
+        self.assertEqual(disks[-1], ("sda", "sda: here now"))                      # the disks of this computer are suggested too
+        self.assertEqual(ui.choices("networks", run=lambda *a, **k: Devices)[-1][0], "enp5s0")
 
     def test_a_saved_file_is_read_back_and_unknown_keys_are_dropped(self):
         with tempfile.TemporaryDirectory() as tmp:

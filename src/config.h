@@ -15,7 +15,7 @@ typedef struct {
 typedef struct {
     gboolean autostart; /* shown from the login on; off: only once it is started by hand */
     int interval_s, history, byte_base;
-    gboolean details;    /* the column of technical details in the card of the processor, graphics and memory */
+    gboolean details;    /* the technical details at the end of the card of the processor, graphics and memory */
     int details_every_s; /* read again this often while their popup is open */
     char theme[8], popup[10], font[64];
     Kind order[K_COUNT];

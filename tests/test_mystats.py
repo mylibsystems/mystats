@@ -69,17 +69,17 @@ class CollectTest(Machine):
     def test_the_technical_details_of_the_processor_the_memory_and_the_graphics(self):
         self.machine()
         d = self.dump()
-        self.assertEqual(d["cpu.tech.PROCESSOR.Cores"], "1 cores, 2 threads")
-        self.assertEqual(d["cpu.tech.PROCESSOR.Speed range"], "0.80 – 3.00 GHz, turbo on")
+        self.assertEqual((d["cpu.tech.PROCESSOR.Cores"], d["cpu.tech.PROCESSOR.Threads"]), ("1", "2"))
+        self.assertEqual((d["cpu.tech.PROCESSOR.Slowest"], d["cpu.tech.PROCESSOR.Fastest"]), ("0.80 GHz", "3.00 GHz"))
+        self.assertEqual((d["cpu.tech.PROCESSOR.Turbo"], d["cpu.tech.PROCESSOR.Governor"]), ("On", "schedutil"))
         self.assertNotIn("cpu.tech.PROCESSOR.Two threads a core", d)  # told only when switched off
-        self.assertEqual(d["cpu.tech.PROCESSOR.Caches"], "L1 32K · L2 256K · L3 8M")
-        self.assertEqual((d["cpu.tech.PROCESSOR.Virtual machines"], d["cpu.tech.PROCESSOR.Instructions"]), ("VT-x", "AVX, SSE4.2, AES"))
-        self.assertEqual((d["cpu.tech.PROCESSOR.Family"], d["cpu.tech.PROCESSOR.Microcode"]), ("6 · model 58 · stepping 9", "0x21"))
-        # what is patched or does not apply is counted, not listed; one without a patch reads open, with the kernel's reason
-        self.assertEqual(d["cpu.tech.SECURITY PATCHES.Patching"], "On")
-        self.assertEqual(d["cpu.tech.SECURITY PATCHES.In all"], "2 patched, 1 open, 1 not affected")
-        self.assertNotIn("cpu.tech.SECURITY PATCHES.Meltdown", d)
+        self.assertEqual([d[f"cpu.tech.PROCESSOR.L{n} cache"] for n in (1, 2, 3)], ["32K", "256K", "8M"])
+        self.assertEqual((d["cpu.tech.PROCESSOR.Virtualization"], d["cpu.tech.PROCESSOR.Instructions"]), ("VT-x", "AVX, SSE4.2, AES"))
+        self.assertEqual((d["cpu.tech.PROCESSOR.Family"], d["cpu.tech.PROCESSOR.Microcode"]), ("6-58-9", "0x21"))
+        # what is patched is counted; only a weakness left open has a row, with the kernel's reason
+        self.assertEqual((d["cpu.tech.SECURITY PATCHES.Patching"], d["cpu.tech.SECURITY PATCHES.Patched"]), ("On", "2"))
         self.assertEqual(d["cpu.tech.SECURITY PATCHES.SRBDS"], "Open: No microcode")
+        self.assertNotIn("cpu.tech.SECURITY PATCHES.Meltdown", d)
         self.assertNotIn("cpu.tech.SECURITY PATCHES.Retbleed", d)
         # the modules: an empty slot is counted, not listed
         self.assertEqual(d["memory.tech.MODULES.Slots"], "1 of 2 used, up to 16 GB")
@@ -94,7 +94,7 @@ class CollectTest(Machine):
         self.tmp.cleanup()
         self.setUp()
         self.machine(first={"patches_off": True}, second={"patches_off": True})
-        self.assertEqual(self.dump()["cpu.tech.SECURITY PATCHES.Patching"], "Switched off at start")
+        self.assertEqual(self.dump()["cpu.tech.SECURITY PATCHES.Patching"], "Off")
         self.tmp.cleanup()
         self.setUp()
         # a card that sleeps is not asked for its link or its displays; the switch takes the details away
@@ -371,7 +371,7 @@ class PictureTest(Machine):
 
     def test_the_cards_of_one_kind_flow_side_by_side_and_wrap(self):
         self.machine()
-        one, _ = self.size("--render-popup", "sensors")  # a card of one column (the processor's has a second, its details)
+        one, _ = self.size("--render-popup", "sensors")  # one card
         two, _ = self.size("--render-popup", "disk")  # two disks: taller than the screen allows in one column
         self.set(popup={"card_width_px": "400"})
         wide, _ = self.size("--render-popup", "sensors")

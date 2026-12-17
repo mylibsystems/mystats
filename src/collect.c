@@ -1509,35 +1509,37 @@ static void tech_cpu(Model *m)
     static char text[16384], flags[4200];
     Facts *t = &m->cpu.tech;
     const char *S = "PROCESSOR";
-    char a[96] = "", b[64] = "";
+    char a[96] = "";
     t->n = 0;
     text[0] = '\0';
     if (slurp(P("/proc/cpuinfo")) > 0)
         g_strlcpy(text, buf, sizeof text);
     info_line(text, "flags", flags, sizeof flags);
     int cores = info_line(text, "cpu cores", a, sizeof a) ? atoi(a) : 0;
-    if (cores > 0)
-        fact(t, S, "Cores", 0, "%d cores, %d threads", cores, m->cpu.cores);
+    if (cores > 0) {
+        fact(t, S, "Cores", 0, "%d", cores);
+        fact(t, S, "Threads", 0, "%d", m->cpu.cores);
+    }
     double lo = rd_num(P("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_min_freq"), 0) / 1e6,
            hi = rd_num(P("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"), 0) / 1e6;
+    if (hi > 0) {
+        fact(t, S, "Slowest", 0, "%.2f GHz", lo);
+        fact(t, S, "Fastest", 0, "%.2f GHz", hi);
+    }
     double no_turbo = rd_num(P("/sys/devices/system/cpu/intel_pstate/no_turbo"), -1),
            boost = rd_num(P("/sys/devices/system/cpu/cpufreq/boost"), -1);
-    if (hi > 0)
-        fact(t, S, "Speed range", 0, "%.2f – %.2f GHz%s", lo, hi, no_turbo < 0 && boost < 0 ? ""
-             : (no_turbo >= 0 ? no_turbo == 0 : boost > 0) ? ", turbo on" : ", turbo off");
-    a[0] = b[0] = '\0';
-    rd_str(P("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"), a, sizeof a);
-    rd_str(P("/sys/devices/system/cpu/cpu0/cpufreq/scaling_driver"), b, sizeof b);
-    if (a[0])
-        fact(t, S, "Speed control", 0, "%s%s%s%s", a, b[0] ? " (" : "", b, b[0] ? ")" : "");
+    if (no_turbo >= 0 || boost >= 0)
+        fact(t, S, "Turbo", 0, "%s", (no_turbo >= 0 ? no_turbo == 0 : boost > 0) ? "On" : "Off");
     a[0] = '\0';
+    if (rd_str(P("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"), a, sizeof a) && a[0])
+        fact(t, S, "Governor", 0, "%s", a);
     /* two threads a core: told only when switched off, the count of threads says it otherwise */
+    a[0] = '\0';
     if (rd_str(P("/sys/devices/system/cpu/smt/control"), a, sizeof a) && strncmp(a, "not", 3) &&
         rd_num(P("/sys/devices/system/cpu/smt/active"), 1) <= 0)
         fact(t, S, "Two threads a core", 0, "Off");
-    GString *line = g_string_new(NULL);
     for (int i = 0; i < 6; i++) {
-        char type[24] = "", size[16] = "";
+        char type[24] = "", size[16] = "", name[16];
         if (!rd_str(P("/sys/devices/system/cpu/cpu0/cache/index%d/size", i), size, sizeof size) || !size[0])
             continue;
         rd_str(P("/sys/devices/system/cpu/cpu0/cache/index%d/type", i), type, sizeof type);
@@ -1546,13 +1548,19 @@ static void tech_cpu(Model *m)
         int kb = atoi(size), lvl = (int)rd_num(P("/sys/devices/system/cpu/cpu0/cache/index%d/level", i), 0);
         if (g_str_has_suffix(size, "K") && kb >= 1024 && kb % 1024 == 0)
             g_snprintf(size, sizeof size, "%dM", kb / 1024);
-        g_string_append_printf(line, "%sL%d %s", line->len ? " · " : "", lvl, size);
+        g_snprintf(name, sizeof name, "L%d cache", lvl);
+        fact(t, S, name, 0, "%s", size);
     }
-    if (line->len)
-        fact(t, S, "Caches", 0, "%s", line->str);
-    g_string_truncate(line, 0);
     if (has_flag(flags, "vmx") || has_flag(flags, "svm"))
-        fact(t, S, "Virtual machines", 0, "%s", has_flag(flags, "vmx") ? "VT-x" : "AMD-V");
+        fact(t, S, "Virtualization", 0, "%s", has_flag(flags, "vmx") ? "VT-x" : "AMD-V");
+    char family[16], model[16], step[16];
+    if (info_line(text, "cpu family", family, sizeof family) && info_line(text, "model", model, sizeof model)) {
+        info_line(text, "stepping", step, sizeof step);
+        fact(t, S, "Family", 0, "%s-%s-%s", family, model, step[0] ? step : "?");
+    }
+    if (info_line(text, "microcode", a, sizeof a))
+        fact(t, S, "Microcode", 0, "%s", a);
+    GString *line = g_string_new(NULL);
     static const char *const sets[][2] = {{"avx512f", "AVX-512"}, {"avx2", "AVX2"}, {"avx", "AVX"}, {"fma", "FMA"},
                                           {"sse4_2", "SSE4.2"}, {"aes", "AES"}, {"sha_ni", "SHA"}};
     for (gsize i = 0; i < G_N_ELEMENTS(sets); i++)
@@ -1561,21 +1569,11 @@ static void tech_cpu(Model *m)
     if (line->len)
         fact(t, S, "Instructions", 0, "%s", line->str);
     g_string_free(line, TRUE);
-    char family[16], model[16], step[16];
-    if (info_line(text, "cpu family", family, sizeof family) && info_line(text, "model", model, sizeof model)) {
-        info_line(text, "stepping", step, sizeof step);
-        fact(t, S, "Family", 0, "%s · model %s · stepping %s", family, model, step[0] ? step : "?");
-    }
-    if (info_line(text, "microcode", a, sizeof a))
-        fact(t, S, "Microcode", 0, "%s", a);
-    int real = 0, virt = 0;
-    if (info_line(text, "address sizes", a, sizeof a) && sscanf(a, "%d bits physical, %d bits virtual", &real, &virt) == 2)
-        fact(t, S, "Address bits", 0, "%d physical, %d virtual", real, virt);
 
-    /* the weaknesses of the processor and whether the kernel guards against each */
+    /* the weaknesses of the processor: what is patched is counted, a weakness left open has a row of its own */
     S = "SECURITY PATCHES";
     static char names[40][40];
-    int n = 0, patched = 0, open = 0, clean = 0;
+    int n = 0, patched = 0;
     DIR *dir = opendir(P("/sys/devices/system/cpu/vulnerabilities"));
     struct dirent *e;
     while (dir && (e = readdir(dir)))
@@ -1588,28 +1586,23 @@ static void tech_cpu(Model *m)
     qsort(names, (size_t)n, sizeof names[0], by_name);
     gboolean off = slurp(P("/proc/cmdline")) > 0 && strstr(buf, "mitigations=off");
     int head = t->n;
-    fact(t, S, "Patching", off ? -1 : 1, "%s", off ? "Switched off at start" : "On");
-    fact(t, S, "In all", 0, " ");
+    fact(t, S, "Patching", off ? -1 : 1, "%s", off ? "Off" : "On");
+    fact(t, S, "Patched", 0, " ");
     for (int i = 0; i < n; i++) {
         char v[160] = "", nice[40];
         if (!rd_str(P("/sys/devices/system/cpu/vulnerabilities/%s", names[i]), v, sizeof v) || !v[0])
             continue;
-        if (!strncmp(v, "Not affected", 12)) {
-            clean++;
-        } else if (!strncmp(v, "Vulnerable", 10)) {
+        if (!strncmp(v, "Vulnerable", 10)) {
             const char *why = v + 10;
             while (*why == ':' || *why == ';' || *why == ' ' || *why == ',')
                 why++;
-            open++;
             fact(t, S, weakness(names[i], nice, sizeof nice), -1, "%s%s", *why ? "Open: " : "Open", why);
         } else if (strstr(v, "Mitigation")) {
-            patched++; /* counted, not listed: only what is open gets a row */
-        } else {
-            fact(t, S, weakness(names[i], nice, sizeof nice), 2, "%s", v);
+            patched++;
         }
     }
-    g_snprintf(t->f[head + 1].value, sizeof t->f[0].value, "%d patched, %d open, %d not affected", patched, open, clean);
-    t->f[head + 1].tone = open ? -1 : 0;
+    if (head + 1 < MAX_FACTS)
+        g_snprintf(t->f[head + 1].value, sizeof t->f[0].value, "%d", patched);
 }
 
 static guint64 meminfo_kb(const char *text, const char *key)
@@ -1698,10 +1691,10 @@ static void tech_mem(Model *m, const Config *c)
         }
         if (kernel) {
             size_text(a, sizeof a, (double)kernel * 1024, c->byte_base);
-            fact(t, S, "The kernel's own", 0, "%s", a);
+            fact(t, S, "Kernel", 0, "%s", a);
         }
         size_text(a, sizeof a, (double)dirty * 1024, c->byte_base);
-        fact(t, S, "Waiting to be written", 0, "%s", a);
+        fact(t, S, "Unwritten", 0, "%s", a);
     }
 }
 
@@ -1716,15 +1709,15 @@ static void tech_gpu(Gpu *g)
     if (slot && strchr(slot, ':'))
         fact(t, S, "Slot", 0, "%s", !strncmp(slot + 1, "0000:", 5) ? slot + 6 : slot + 1);
     free(real);
+    double boot = rd_num(P("/sys/class/drm/%s/device/boot_vga", g->id), -1);
+    if (boot >= 0)
+        fact(t, S, "Role", 0, "%s", boot > 0 ? "Main card" : "Second card");
     rd_str(P("/sys/class/drm/%s/device/vendor", g->id), a, sizeof a);
     rd_str(P("/sys/class/drm/%s/device/device", g->id), b, sizeof b);
     rd_str(P("/sys/class/drm/%s/device/revision", g->id), d, sizeof d);
     if (a[0] && b[0])
         fact(t, S, "Hardware number", 0, "%s:%s%s%s", !strncmp(a, "0x", 2) ? a + 2 : a, !strncmp(b, "0x", 2) ? b + 2 : b,
              d[0] ? " rev " : "", !strncmp(d, "0x", 2) ? d + 2 : d);
-    double boot = rd_num(P("/sys/class/drm/%s/device/boot_vga", g->id), -1);
-    if (boot >= 0)
-        fact(t, S, "Role", 0, "%s", boot > 0 ? "Main card" : "Second card");
     a[0] = '\0';
     if (rd_str(P("/sys/class/drm/%s/device/power_state", g->id), a, sizeof a) && a[0])
         fact(t, S, "Power state", 0, "%s%s", a, !strcmp(a, "D0") ? ", running" : !strncmp(a, "D3", 2) ? ", powered down" : "");

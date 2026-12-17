@@ -1,3 +1,9 @@
+## v0.11.1 (2026-12-17)
+
+### Fix
+
+- the Wi-Fi signal in dBm is read, it showed 0
+
 ## v0.11.0 (2026-12-17)
 
 ### Feat

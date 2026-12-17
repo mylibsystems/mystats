@@ -1,3 +1,9 @@
+## v0.13.1 (2026-12-17)
+
+### Fix
+
+- a popup card is solid, the window behind no longer shows through as grey lines (popup.opacity_percent)
+
 ## v0.13.0 (2026-12-17)
 
 ### Feat

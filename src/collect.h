@@ -41,6 +41,7 @@ gboolean slow_take(SlowJob *out);       /* TRUE = a finished job, with its answe
  * calling). Without it a job runs inside slow_post. */
 void slow_background(void (*done)(gpointer), gpointer data);
 void slow_wait(void); /* until the running job is done */
+void slow_test_delay(const char *path, double seconds); /* tests: a network disk that takes this long to answer */
 void collect_set_root(const char *root); /* tests: read /proc and /sys under this folder */
 void collect_set_dt(double seconds);     /* tests: the time between two samples */
 

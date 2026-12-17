@@ -193,62 +193,93 @@ static void measure(SlowSpace *s)
 }
 
 /* A disk of another computer answers when that computer does, and a server that is gone can
- * keep its asker waiting for minutes. So the network disks have an asker of their own, and this
- * lane waits for it only a moment: while it is held up they read as not answering, and the
- * disks of this computer go on being measured. */
+ * keep its asker waiting for minutes. So every network disk is asked by a thread of its own, and
+ * this lane waits for the answers only a moment. One that does not answer in that moment reads
+ * as not answering, by itself: the others, and the disks of this computer, are told as ever.
+ * While its asker is still held up no second one is sent after it, so there is never more than
+ * one waiting thread for each network disk. */
 #define SHARES_WAIT_US 1500000
+typedef struct {
+    SlowSpace answer;
+    gboolean asking; /* a thread is out asking, and has not come back */
+    gboolean wanted; /* it is in the job at hand */
+} NetDisk;
 static GMutex net_lock;
 static GCond net_wake;
-static SlowSpace net_list[MAX_SHARES];
-static int net_n;
-static enum { NET_IDLE, NET_ASKING, NET_ANSWERED } net_state;
+static NetDisk net[MAX_SHARES * 2];
+static char delayed[256]; /* tests: this one takes `delay_s` to answer */
+static double delay_s;
 
-static gpointer net_worker(gpointer unused)
+void slow_test_delay(const char *path, double seconds)
 {
-    static SlowSpace mine[MAX_SHARES];
+    g_strlcpy(delayed, path, sizeof delayed);
+    delay_s = seconds;
+}
+
+static gpointer net_asker(gpointer data)
+{
+    NetDisk *d = data;
+    SlowSpace mine = d->answer; /* the path does not change while `asking` holds the slot */
+    if (delay_s > 0 && !strcmp(mine.path, delayed))
+        g_usleep((gulong)(delay_s * G_USEC_PER_SEC));
+    measure(&mine);
     g_mutex_lock(&net_lock);
-    for (;;) {
-        while (net_state != NET_ASKING)
-            g_cond_wait(&net_wake, &net_lock);
-        int n = net_n;
-        memcpy(mine, net_list, sizeof mine);
-        g_mutex_unlock(&net_lock);
-        for (int i = 0; i < n; i++)
-            measure(&mine[i]);
-        g_mutex_lock(&net_lock);
-        memcpy(net_list, mine, sizeof mine);
-        net_state = NET_ANSWERED;
-        g_cond_broadcast(&net_wake);
-    }
+    d->answer = mine;
+    d->asking = FALSE;
+    g_cond_broadcast(&net_wake);
+    g_mutex_unlock(&net_lock);
     return NULL;
 }
 
 static void ask_shares(SlowJob *j)
 {
-    static gboolean started;
-    gboolean answered = FALSE;
+    NetDisk *of[MAX_SHARES] = {NULL};
+    gboolean sent[MAX_SHARES] = {FALSE};
     g_mutex_lock(&net_lock);
-    if (!started) {
-        started = TRUE;
-        g_thread_unref(g_thread_new("mystats-net", net_worker, NULL));
-    }
-    if (net_state != NET_ASKING) { /* else: still held up by a server from the time before */
-        memcpy(net_list, j->share, sizeof net_list);
-        net_n = j->n_shares;
-        net_state = NET_ASKING;
-        g_cond_broadcast(&net_wake);
-        gint64 until = g_get_monotonic_time() + SHARES_WAIT_US;
-        while (net_state == NET_ASKING && g_cond_wait_until(&net_wake, &net_lock, until))
-            ;
-        answered = net_state == NET_ANSWERED;
-        if (answered) {
-            memcpy(j->share, net_list, sizeof j->share);
-            net_state = NET_IDLE;
+    for (guint k = 0; k < G_N_ELEMENTS(net); k++)
+        net[k].wanted = FALSE;
+    for (int i = 0; i < j->n_shares; i++) {
+        NetDisk *slot = NULL;
+        for (guint k = 0; k < G_N_ELEMENTS(net) && !of[i]; k++)
+            if (!strcmp(net[k].answer.path, j->share[i].path))
+                of[i] = &net[k];
+        /* a new one takes the place of one that is no longer mounted and has no asker out */
+        for (guint k = 0; k < G_N_ELEMENTS(net) && !of[i] && !slot; k++)
+            if (!net[k].asking && !net[k].wanted)
+                slot = &net[k];
+        if (!of[i] && slot) {
+            memset(slot, 0, sizeof *slot);
+            g_strlcpy(slot->answer.path, j->share[i].path, sizeof slot->answer.path);
+            of[i] = slot;
+        }
+        if (!of[i])
+            continue;
+        of[i]->wanted = TRUE;
+        if (!of[i]->asking) {
+            of[i]->asking = sent[i] = TRUE;
+            GThread *asker = g_thread_try_new("mystats-net", net_asker, of[i], NULL);
+            if (asker)
+                g_thread_unref(asker);
+            else
+                of[i]->asking = sent[i] = FALSE;
         }
     }
+    /* wait a moment for those just asked; one that was held up before is not waited for again */
+    gint64 until = g_get_monotonic_time() + SHARES_WAIT_US;
+    for (gboolean out = TRUE; out;) {
+        out = FALSE;
+        for (int i = 0; i < j->n_shares; i++)
+            out |= sent[i] && of[i]->asking;
+        if (out && !g_cond_wait_until(&net_wake, &net_lock, until))
+            break;
+    }
+    for (int i = 0; i < j->n_shares; i++) {
+        if (of[i] && !of[i]->asking)
+            j->share[i] = of[i]->answer;
+        else
+            j->share[i].ok = FALSE; /* this one, and only this one, is not answering */
+    }
     g_mutex_unlock(&net_lock);
-    for (int i = 0; !answered && i < j->n_shares; i++)
-        j->share[i].ok = FALSE;
 }
 
 static void run(SlowJob *j)

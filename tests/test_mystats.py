@@ -210,6 +210,20 @@ class CollectTest(Machine):
         self.assertNotIn("share.0", self.dump())
         self.assertLess(self.card_height("network"), with_them)
 
+    def test_a_network_disk_that_hangs_reads_not_answering_alone(self):
+        """A server that is gone keeps whoever asks it waiting. That may cost the one disk its
+        numbers, never the other network disks, and never more than a moment."""
+        import time
+        self.machine()
+        hung = os.path.join(self.second, "mnt/nas/media")
+        for extra in ((), ("--background",)):
+            started = time.monotonic()
+            d = self.dump("--slow-share", hung, "30", *extra)
+            self.assertLess(time.monotonic() - started, 8)
+            self.assertEqual(d["share.0"], "/mnt/nas/media media NFS nas.lan answered=0 sized=0")
+            self.assertEqual(d["share.1"], "/mnt/nas/My Backups My Backups SMB nas.lan answered=1 sized=1")
+            self.assertNotEqual(d["disk.sda.pct"], "-1.0")  # the disks of this computer are told as ever
+
     def test_the_battery(self):
         self.machine()
         d = self.dump()

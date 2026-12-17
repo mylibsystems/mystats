@@ -630,7 +630,7 @@ static const char *network_fs(const char *fs)
 }
 
 /* One disk mounted over the network: "//server/share" or "[user@]server:/folder" mounted at `path`. */
-static void share_add(Model *m, const char *proto, char *src, char *path)
+static void share_add(Model *m, const char *proto, char *src, char *path, gboolean refresh)
 {
     if (m->n_share >= MAX_SHARES)
         return;
@@ -650,7 +650,7 @@ static void share_add(Model *m, const char *proto, char *src, char *path)
     g_strlcpy(s->proto, proto, sizeof s->proto);
     g_strlcpy(ask.share[n_shares_listed++].path, full, sizeof ask.share[0].path);
     const SlowSpace *known = space_of(share_space, n_share_space, full);
-    want_shares |= !known; /* a share that was just mounted: ask at once */
+    want_shares |= refresh && (!known || !known->ok); /* just mounted, or silent the last time: ask again now */
     s->known = known != NULL;
     s->ok = known && known->ok;
     s->total = s->ok ? known->total : 0;
@@ -680,7 +680,7 @@ static void collect_mounts(Model *m, const Config *c, gboolean refresh)
                 continue;
             if (network_fs(fs)) {
                 if (c->net_shares)
-                    share_add(m, network_fs(fs), src, path);
+                    share_add(m, network_fs(fs), src, path, refresh);
                 continue;
             }
             if (strcmp(mroot, "/"))

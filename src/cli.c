@@ -101,6 +101,9 @@ int main(int argc, char **argv)
         } else if (!strcmp(a, "--background")) {
             in_background = TRUE;
             slow_background(nothing, NULL);
+        } else if (!strcmp(a, "--slow-share") && i + 2 < argc) { /* tests: PATH takes SECONDS to answer */
+            slow_test_delay(argv[i + 1], g_ascii_strtod(argv[i + 2], NULL));
+            i += 2;
         } else if (!strcmp(a, "--dt") && next) {
             dt = g_ascii_strtod(argv[++i], NULL);
         } else {

@@ -261,6 +261,14 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
     write(root, "/sys/class/drm/card0-LVDS-1/status", "connected")
     write(root, "/sys/class/drm/card0-LVDS-1/enabled", "enabled")
     write(root, "/sys/class/drm/card0-LVDS-1/modes", "1366x768\n1024x768")
+    # what the screen tells of itself: a 15.5 inch panel of 1366 x 768 at 60 Hz, made in 2011
+    edid = bytes.fromhex("00ffffffffffff000dafa115000000002c150104902213780a00259e5752992915505400000001010101010101010101010101010101"
+                         "d81d56df50002130432d480058c11000001ae41356df50002130432d480058c11000001a000000000000000000000000000000000000"
+                         "00000002000c45ff0b3c6e15192d6e00000000b2")
+    with open(os.path.join(root, "sys/class/drm/card0-LVDS-1/edid"), "wb") as f:
+        f.write(edid)
+    write(root, "/sys/class/drm/card0-LVDS-1/fake_backlight/brightness", "300")
+    write(root, "/sys/class/drm/card0-LVDS-1/fake_backlight/max_brightness", "1000")
     write(root, "/sys/class/drm/card0-HDMI-A-1/status", "disconnected")
     write(root, "/sys/class/drm/card0/device/mem_info_vram_total", str(2048 * MB))
     write(root, "/sys/class/drm/card0/device/mem_info_vram_used", str(512 * MB))

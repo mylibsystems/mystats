@@ -29,7 +29,7 @@ macOS, made for Xubuntu.
   | Kind | On the card |
   |---|---|
   | Processor | load chart; system, user, waiting, idle; temperature; frequency; load average; uptime; every thread; busiest processes |
-  | Graphics | usage chart, temperature, frequency, memory, driver (Intel i915, AMD amdgpu; others as far as the kernel tells) |
+  | Graphics | usage chart, temperature, frequency, memory, driver (Intel i915, AMD amdgpu; others as far as the kernel tells); each connected display: its name and maker, picture and refresh rate, size in inches, density, year, refresh range, signal, and the brightness of the laptop's own panel |
   | Memory | usage chart; applications, cache, free; swap; compressed memory (zram); largest processes |
   | Disks | read and write chart and speeds, how busy, temperature, totals since start, SMART health (status, bad sectors, hours powered on, last self-test), every mounted volume with its space |
   | Networks | download and upload chart and speeds, link speed, Wi-Fi network, signal and band, IPv4, IPv6, MAC, totals; the VPN running over it; the disks mounted over the network, by server (how full each mount is) |

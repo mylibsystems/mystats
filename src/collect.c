@@ -1725,6 +1725,113 @@ static void tech_mem(Model *m, const Config *c)
 #define GPU_CAPS_CMD "/usr/local/lib/mystats/mystats_gpu_caps.py"
 #endif
 
+#define DISPLAYS_ROOMY 2 /* up to this many screens tell everything; more tell the main rows, so the card fits the screen */
+
+/* The maker behind the three letters a display carries. */
+static const char *display_maker(const char *pnp)
+{
+    static const struct { const char *pnp, *name; } M[] = {
+        {"ACI", "Asus"}, {"ACR", "Acer"}, {"AOC", "AOC"}, {"APP", "Apple"}, {"AUO", "AU Optronics"}, {"AUS", "Asus"}, {"BNQ", "BenQ"},
+        {"BOE", "BOE"}, {"CMN", "Innolux"}, {"CMO", "Chi Mei"}, {"CSO", "CSOT"}, {"DEL", "Dell"}, {"EIZ", "Eizo"}, {"GBT", "Gigabyte"},
+        {"GSM", "LG"}, {"HPN", "HP"}, {"HWP", "HP"}, {"IVM", "Iiyama"}, {"LEN", "Lenovo"}, {"LGD", "LG Display"}, {"MSI", "MSI"},
+        {"NEC", "NEC"}, {"PHL", "Philips"}, {"SAM", "Samsung"}, {"SDC", "Samsung"}, {"SEC", "Samsung"}, {"SHP", "Sharp"},
+        {"SNY", "Sony"}, {"VSC", "ViewSonic"}, {"XMI", "Xiaomi"}};
+    for (gsize i = 0; i < G_N_ELEMENTS(M); i++)
+        if (!strcmp(pnp, M[i].pnp))
+            return M[i].name;
+    return pnp;
+}
+
+/* One screen, as the screen itself tells it in the 128 bytes every display carries (its EDID): who made it and
+ * when, its own picture and how often it is drawn, how large it is. Nobody is asked: the kernel keeps the bytes. */
+static void tech_display(Facts *t, const char *out, const char *name, gboolean roomy)
+{
+    char S[sizeof t->f->section], mode[32] = "", on[16] = "", model[16] = "", pnp[4] = "";
+    guint8 e[128] = {0};
+    int w = 0, h = 0, mm_w = 0, mm_h = 0, lo = 0, hi = 0;
+    double hz = 0;
+    g_snprintf(S, sizeof S, "DISPLAY %s", name);
+    rd_str(P("/sys/class/drm/%s/modes", out), mode, sizeof mode);
+    mode[strcspn(mode, "\n")] = '\0';
+    rd_str(P("/sys/class/drm/%s/enabled", out), on, sizeof on);
+    int fd = open(P("/sys/class/drm/%s/edid", out), O_RDONLY | O_CLOEXEC);
+    gboolean told = fd >= 0 && read(fd, e, sizeof e) == (ssize_t)sizeof e && !memcmp(e, "\0\377\377\377\377\377\377\0", 8);
+    if (fd >= 0)
+        close(fd);
+    if (told) {
+        pnp[0] = (char)('A' - 1 + (e[8] >> 2 & 0x1f));
+        pnp[1] = (char)('A' - 1 + ((e[8] & 3) << 3 | e[9] >> 5));
+        pnp[2] = (char)('A' - 1 + (e[9] & 0x1f));
+        mm_w = e[21] * 10;
+        mm_h = e[22] * 10;
+        for (const guint8 *d = e + 54; d < e + 126; d += 18) {
+            if (d[0] || d[1]) { /* a picture it can show; the first is its own */
+                if (w)
+                    continue;
+                int clock = d[0] | d[1] << 8, blank_w = d[3] | (d[4] & 0x0f) << 8, blank_h = d[6] | (d[7] & 0x0f) << 8;
+                w = d[2] | (d[4] & 0xf0) << 4;
+                h = d[5] | (d[7] & 0xf0) << 4;
+                hz = clock * 10000.0 / ((w + blank_w) * (h + blank_h));
+                if (d[12] || d[13]) { /* its size to the millimetre */
+                    mm_w = d[12] | (d[14] & 0xf0) << 4;
+                    mm_h = d[13] | (d[14] & 0x0f) << 8;
+                }
+            } else if (d[3] == 0xfc) { /* its name */
+                memcpy(model, d + 5, 13);
+                model[strcspn(model, "\n")] = '\0';
+                g_strstrip(model);
+            } else if (d[3] == 0xfd) { /* how slowly and how fast it can be drawn */
+                lo = d[5];
+                hi = d[6];
+            }
+        }
+    }
+    int mode_w = 0, mode_h = 0;
+    if (sscanf(mode, "%dx%d", &mode_w, &mode_h) != 2) {
+        mode_w = w;
+        mode_h = h;
+    }
+    const char *off = !strcmp(on, "disabled") ? ", off" : "";
+    if (model[0] || pnp[0])
+        fact(t, S, "Name", 0, "%s%s%s", display_maker(pnp), model[0] ? " " : " panel",
+             model[0] && !g_ascii_strncasecmp(model, display_maker(pnp), strlen(display_maker(pnp))) ? model + strlen(display_maker(pnp)) + 1 : model);
+    if (mode_w && mode_w == w && mode_h == h && hz > 1)
+        fact(t, S, "Picture", 0, "%d × %d, %.0f Hz%s", w, h, hz, off);
+    else if (mode_w)
+        fact(t, S, "Picture", 0, "%d × %d%s", mode_w, mode_h, off);
+    else
+        fact(t, S, "Picture", 0, "connected%s", off);
+    if (mm_w && mm_h)
+        fact(t, S, "Size", 0, "%.1f″, %.0f × %.0f cm", sqrt((double)mm_w * mm_w + (double)mm_h * mm_h) / 25.4, mm_w / 10.0, mm_h / 10.0);
+    /* a laptop's own panel: how bright its light is now */
+    DIR *dir = opendir(P("/sys/class/drm/%s", out));
+    struct dirent *d;
+    char light[64] = "";
+    while (dir && (d = readdir(dir)))
+        if (g_str_has_suffix(d->d_name, "backlight"))
+            g_strlcpy(light, d->d_name, sizeof light);
+    if (dir)
+        closedir(dir);
+    double full = light[0] ? rd_num(P("/sys/class/drm/%s/%s/max_brightness", out, light), 0) : 0;
+    if (full > 0)
+        fact(t, S, "Brightness", 0, "%.0f %%", 100 * rd_num(P("/sys/class/drm/%s/%s/brightness", out, light), 0) / full);
+    if (!told || !roomy)
+        return;
+    if (mm_w && mode_w)
+        fact(t, S, "Density", 0, "%.0f ppi", mode_w / (mm_w / 25.4));
+    if (e[17])
+        fact(t, S, "Made", 0, "%d", 1990 + e[17]);
+    if (lo && hi)
+        fact(t, S, "Refresh range", 0, "%d – %d Hz", lo, hi);
+    static const signed char bits[] = {0, 6, 8, 10, 12, 14, 16, 0};
+    if (!(e[20] & 0x80))
+        fact(t, S, "Signal", 0, "Analog");
+    else if (e[19] >= 4 && bits[e[20] >> 4 & 7])
+        fact(t, S, "Signal", 0, "Digital, %d-bit colour", bits[e[20] >> 4 & 7]);
+    else
+        fact(t, S, "Signal", 0, "Digital");
+}
+
 /* What the card accelerates: OpenGL, Vulkan, the video it decodes and encodes. The kernel does not tell; the card's
  * drivers do, and asking them takes a second or two and wakes a card that sleeps. So a helper asks once, when the
  * card's popup first opens, and keeps the answer in a file (it asks again only after the kernel or the drivers
@@ -1833,20 +1940,17 @@ static void tech_gpu(Gpu *g, gboolean accel)
     if (dir)
         closedir(dir);
     qsort(outs, (size_t)n, sizeof outs[0], by_name);
-    for (int i = 0; i < n; i++) {
-        char mode[64] = "", on[16] = "";
-        a[0] = '\0';
-        if (!rd_str(P("/sys/class/drm/%s/status", outs[i]), a, sizeof a) || strcmp(a, "connected"))
-            continue;
-        rd_str(P("/sys/class/drm/%s/modes", outs[i]), mode, sizeof mode);
-        mode[strcspn(mode, "\n")] = '\0';
-        rd_str(P("/sys/class/drm/%s/enabled", outs[i]), on, sizeof on);
-        fact(t, "DISPLAYS", outs[i] + own + 1, 0, "%s%s", mode[0] ? mode : "connected", !strcmp(on, "disabled") ? ", off" : "");
-    }
+    int screens = 0;
+    for (int i = 0; i < n; i++)
+        screens += rd_str(P("/sys/class/drm/%s/status", outs[i]), a, sizeof a) && !strcmp(a, "connected");
+    for (int i = 0; i < n; i++)
+        if (rd_str(P("/sys/class/drm/%s/status", outs[i]), a, sizeof a) && !strcmp(a, "connected"))
+            tech_display(t, outs[i], outs[i] + own + 1, screens <= DISPLAYS_ROOMY);
     gpu_accel(g, accel);
 }
 
 /* A PCI device's place and number, and its link: the rows every card on the bus has. */
+static void tech_pci(Facts *t, const char *S, const char *dev, gboolean ask);
 static void tech_pci(Facts *t, const char *S, const char *dev, gboolean ask)
 {
     char a[96] = "", b[64] = "", d[64] = "", path[400];

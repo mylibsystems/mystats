@@ -89,8 +89,14 @@ class CollectTest(Machine):
         self.assertEqual((d["memory.tech.SYSTEM.Swap swap.img"], d["memory.tech.SYSTEM.Swappiness"]), ("488 MB / 1.9 GB", "60"))
         self.assertEqual((d["gpu.card0.tech.HARDWARE.Role"], d["gpu.card0.tech.HARDWARE.Power state"]), ("Main card", "D0, running"))
         self.assertEqual(d["gpu.card0.tech.HARDWARE.PCIe link"], "5.0 GT/s ×16")
-        self.assertEqual(d["gpu.card0.tech.DISPLAYS.LVDS-1"], "1366x768")
-        self.assertNotIn("gpu.card0.tech.DISPLAYS.HDMI-A-1", d)
+        # a screen, from what the screen itself tells: its picture and how often it is drawn, its size, its light
+        self.assertEqual(d["gpu.card0.tech.DISPLAY LVDS-1.Picture"], "1366 × 768, 60 Hz")
+        self.assertEqual(d["gpu.card0.tech.DISPLAY LVDS-1.Name"], "Chi Mei panel")
+        self.assertEqual(d["gpu.card0.tech.DISPLAY LVDS-1.Size"], "15.5″, 34 × 19 cm")
+        self.assertEqual(d["gpu.card0.tech.DISPLAY LVDS-1.Brightness"], "30 %")
+        self.assertEqual((d["gpu.card0.tech.DISPLAY LVDS-1.Density"], d["gpu.card0.tech.DISPLAY LVDS-1.Made"]), ("101 ppi", "2011"))
+        self.assertEqual(d["gpu.card0.tech.DISPLAY LVDS-1.Signal"], "Digital, 6-bit colour")
+        self.assertNotIn("gpu.card0.tech.DISPLAY HDMI-A-1.Picture", d)
         # a disk: how fast it spins and talks, its firmware, and the USB box it sits in by the box's own name
         self.assertEqual((d["disk.sdb.tech.HARDWARE.Spins"], d["disk.sdb.tech.HARDWARE.SATA"]), ("7200 rpm", "3 Gb/s"))
         self.assertEqual((d["disk.sdb.tech.HARDWARE.Firmware"], d["disk.sdb.tech.HARDWARE.Table"]), ("02.01A02", "GPT"))
@@ -110,7 +116,7 @@ class CollectTest(Machine):
         d = self.dump()
         self.assertEqual(d["gpu.card0.tech.HARDWARE.Power state"], "D3cold, powered down")
         self.assertNotIn("gpu.card0.tech.HARDWARE.PCIe link", d)
-        self.assertNotIn("gpu.card0.tech.DISPLAYS.LVDS-1", d)
+        self.assertNotIn("gpu.card0.tech.DISPLAY LVDS-1.Picture", d)
 
     def test_the_bluetooth_devices(self):
         # each device a radio knows: what it is, what it can do, and of a connected one its audio link
@@ -221,14 +227,14 @@ class CollectTest(Machine):
         self.assertEqual(d["gpu.card0.tech.ACCELERATION.Video encoding"], "not supported")
         self.assertEqual(len([k for k in d if k.startswith("gpu.card0.tech.ACCELERATION.")]), 5)   # a broken line is no row
         keys = [k for k in d if k.startswith("gpu.card0.tech.")]
-        self.assertGreater(keys.index("gpu.card0.tech.ACCELERATION.OpenGL"), keys.index("gpu.card0.tech.DISPLAYS.LVDS-1"))
+        self.assertGreater(keys.index("gpu.card0.tech.ACCELERATION.OpenGL"), keys.index("gpu.card0.tech.DISPLAY LVDS-1.Picture"))
         self.tmp.cleanup()
         self.setUp()
         # a card that sleeps still tells it: the file is read, the card is not asked
         self.machine(first={"gpu_asleep": True}, second={"gpu_asleep": True})
         d = self.dump()
         self.assertEqual(d["gpu.card0.tech.ACCELERATION.OpenGL"], "4.6")
-        self.assertNotIn("gpu.card0.tech.DISPLAYS.LVDS-1", d)
+        self.assertNotIn("gpu.card0.tech.DISPLAY LVDS-1.Picture", d)
         # a card nobody has asked yet has no such rows; the switch takes them away
         os.remove(os.path.join(self.first, "cache/mystats/gpu-1002-1234.caps"))
         os.remove(os.path.join(self.second, "cache/mystats/gpu-1002-1234.caps"))

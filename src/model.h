@@ -47,7 +47,7 @@ static inline double hist_at(const Hist *h, int k)
 }
 
 /* The technical details of a device: what the system knows of the part, in rows under section titles. */
-#define MAX_FACTS 24
+#define MAX_FACTS 40
 typedef struct {
     char section[20], label[28], value[60];
     signed char tone; /* 0 plain, 1 good, -1 bad, 2 dim */

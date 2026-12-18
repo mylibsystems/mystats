@@ -1,3 +1,9 @@
+## v0.15.0 (2026-12-18)
+
+### Feat
+
+- each display tells its refresh rate, size, maker, year, signal and brightness
+
 ## v0.14.2 (2026-12-17)
 
 ### Fix

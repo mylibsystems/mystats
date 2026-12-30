@@ -100,6 +100,9 @@ typedef struct {
     gint64 bad;
     int attrs;
     double hours, temp;
+    double written; /* bytes written in its whole life; 0 = not told */
+    int life;       /* percent of its life left, a solid-state disk's wear; < 0 = not told */
+    int cycles;     /* times it was switched on; 0 = not told */
     char test[24];
 } SmartInfo;
 

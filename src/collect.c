@@ -906,7 +906,7 @@ static void collect_disks(Model *m, const Config *c, gint64 now, double dt, gboo
     if (!c->disk_smart)
         for (int i = 0; i < m->n_disk; i++)
             memset(&m->disk[i].smart, 0, sizeof m->disk[i].smart);
-    else if (!root[0] && (changed || (detail && due(&m->t_smart, c->smart_every_s, now))))
+    else if (changed || (detail && due(&m->t_smart, c->smart_every_s, now)))
         ask.smart = TRUE;
     disk_temps(m);
 }
@@ -1991,10 +1991,20 @@ static void tech_disk(Disk *d)
     int rpm = udev_fact(name, "ID_ATA_ROTATION_RATE_RPM", a, sizeof a) ? atoi(a) : 0;
     if (rpm > 0)
         fact(t, S, "Spins", 0, "%d rpm", rpm);
+    /* the speed its cable runs at now, as the kernel settled it with the disk; a disk in a USB box has no such
+     * cable to the computer, so there it is the fastest its own list names (a list that may stop short of the truth) */
+    char *real = realpath(P("/sys/block/%s", d->id), NULL);
+    const char *port = real ? strstr(real, "/ata") : NULL;
+    double gbps = 0;
+    if (port && g_ascii_isdigit(port[4]) && rd_str(P("/sys/class/ata_link/link%d/sata_spd", atoi(port + 4)), a, sizeof a))
+        gbps = g_ascii_strtod(a, NULL);
+    free(real);
     const char *rate = udev_fact(name, "ID_ATA_SATA_SIGNAL_RATE_GEN3", a, sizeof a) ? "6 Gb/s"
                        : udev_fact(name, "ID_ATA_SATA_SIGNAL_RATE_GEN2", a, sizeof a) ? "3 Gb/s"
                        : udev_fact(name, "ID_ATA_SATA_SIGNAL_RATE_GEN1", a, sizeof a) ? "1.5 Gb/s" : NULL;
-    if (rate)
+    if (gbps > 0)
+        fact(t, S, "SATA", 0, "%g Gb/s", gbps);
+    else if (rate)
         fact(t, S, "SATA", 0, "%s", rate);
     if (udev_fact(name, "ID_REVISION", a, sizeof a))
         fact(t, S, "Firmware", 0, "%s", a);
@@ -2857,7 +2867,8 @@ void model_dump(const Model *m, const Config *c, GString *o)
                                d->id, d->model, d->id, d->tag, d->id, d->bus, d->id, d->size, d->id, d->read_bps, d->id, d->write_bps,
                                d->id, d->temp, d->id, d->pct, d->id, model_visible(m, c, K_DISK, i));
         if (d->smart.state != SMART_UNKNOWN)
-            g_string_append_printf(o, "disk.%s.smart=%d bad=%" G_GINT64_FORMAT " hours=%.0f\n", d->id, d->smart.state, d->smart.bad, d->smart.hours);
+            g_string_append_printf(o, "disk.%s.smart=%d bad=%" G_GINT64_FORMAT " hours=%.0f life=%d written=%.0f cycles=%d\n", d->id, d->smart.state,
+                                   d->smart.bad, d->smart.hours, d->smart.life, d->smart.written, d->smart.cycles);
         for (int k = 0; k < d->n_mounts; k++)
             g_string_append_printf(o, "disk.%s.mount%d=%s %s %s\n", d->id, k, d->mounts[k].src, d->mounts[k].path, d->mounts[k].fs);
     }

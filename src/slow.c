@@ -39,6 +39,70 @@ static const char *last_part(const char *path)
     return slash ? slash + 1 : path;
 }
 
+static char fake_root[256]; /* tests: the made-up machine, whose services are files */
+
+/* How worn a disk is, from the attributes the service last read: the life a solid-state disk has left, what was
+ * written to it in its whole life, how many times it was switched on. A maker numbers the life as it likes:
+ * 231 and 233 count it down from 100 in their value; 232 is the life only where the service names it so. */
+#define SMART_PERCENT_SMALL 5
+#define SMART_PERCENT 6
+#define SMART_MB 7
+static void ask_wear(GDBusConnection *bus, const char *drive, SmartInfo *s)
+{
+    GVariant *answer = call(bus, UDISKS, drive, UDISKS ".Drive.Ata", "SmartGetAttributes", g_variant_new("(a{sv})", NULL), "(a(ysqiiixia{sv}))");
+    if (!answer)
+        return;
+    GVariantIter *it;
+    guchar id;
+    const char *name;
+    guint16 flags;
+    gint32 value, worst, threshold, unit;
+    gint64 pretty;
+    int rank = 0;
+    g_variant_get(answer, "(a(ysqiiixia{sv}))", &it);
+    while (g_variant_iter_next(it, "(y&sqiiixi@a{sv})", &id, &name, &flags, &value, &worst, &threshold, &pretty, &unit, NULL)) {
+        gboolean percent = (unit == SMART_PERCENT || unit == SMART_PERCENT_SMALL) && pretty >= 0 && pretty <= 100;
+        int now = id == 231 ? 3 : id == 233 ? 2 : id == 232 && !strcmp(name, "endurance-remaining") ? 1 : 0;
+        if (now > rank && (percent || (now > 1 && value > 0 && value <= 100))) {
+            rank = now;
+            s->life = percent ? (int)pretty : value;
+        }
+        if (id == 241 && unit == SMART_MB && pretty > 0)
+            s->written = (double)pretty * 1e6;
+        if (id == 12 && pretty > 0)
+            s->cycles = (int)MIN(pretty, G_MAXINT);
+    }
+    g_variant_iter_free(it);
+    g_variant_unref(answer);
+}
+
+/* Tests: what the disks tell of their health, as a file with a group per disk. */
+static void fake_smart(SlowJob *j)
+{
+    char file[300];
+    memset(j->smart_of, 0, sizeof j->smart_of);
+    g_snprintf(file, sizeof file, "%s/smart.ini", fake_root);
+    GKeyFile *kf = g_key_file_new();
+    if (g_key_file_load_from_file(kf, file, G_KEY_FILE_NONE, NULL))
+        for (int i = 0; i < j->n_disks; i++) {
+            SmartInfo *s = &j->smart_of[i];
+            const char *g = j->disk[i];
+            if (!g_key_file_has_group(kf, g))
+                continue;
+            s->bad = g_key_file_get_int64(kf, g, "bad", NULL);
+            s->state = g_key_file_get_boolean(kf, g, "failing", NULL) ? SMART_FAILING : s->bad ? SMART_WORN : SMART_GOOD;
+            s->hours = g_key_file_get_double(kf, g, "hours", NULL);
+            s->written = g_key_file_get_double(kf, g, "written_mb", NULL) * 1e6;
+            s->life = g_key_file_has_key(kf, g, "life", NULL) ? g_key_file_get_integer(kf, g, "life", NULL) : -1;
+            s->cycles = g_key_file_get_integer(kf, g, "cycles", NULL);
+            s->temp = -1;
+            char *test = g_key_file_get_string(kf, g, "test", NULL);
+            g_strlcpy(s->test, test ? test : "", sizeof s->test);
+            g_free(test);
+        }
+    g_key_file_free(kf);
+}
+
 /* The SMART health of each disk. The disks themselves answer only root; UDisks2 reads them on
  * its own schedule and tells any user what it last read, so asking wakes no disk. */
 static void ask_smart(GDBusConnection *bus, SlowJob *j)
@@ -88,6 +152,9 @@ static void ask_smart(GDBusConnection *bus, SlowJob *j)
             g_strlcpy(s->test, test, sizeof s->test);
             g_variant_unref(props);
             g_variant_unref(all);
+            s->life = -1;
+            if (s->state > SMART_NONE)
+                ask_wear(bus, drive, s);
         }
         g_variant_unref(value);
         g_variant_unref(answer);
@@ -327,7 +394,6 @@ static void bt_sort(SlowJob *j)
         qsort(j->bt_of[i].dev, (size_t)j->bt_of[i].n_dev, sizeof(BtDev), by_connection);
 }
 
-static char fake_root[256];
 void slow_set_root(const char *r)
 {
     g_strlcpy(fake_root, r ? r : "", sizeof fake_root);
@@ -669,9 +735,11 @@ static void run(SlowJob *j)
         ask_shares(j);
     for (int i = 0; i < j->n_temps; i++)
         j->temp[i] = number_in(j->temp_path[i]);
-    /* a test's made-up machine has no services: its radio's devices come from a file, its disks tell no health */
+    /* a test's made-up machine has no services: its radio's devices and its disks' health come from files */
     GDBusConnection *bus = (j->smart || j->bluez) && !fake_root[0] ? system_bus() : NULL;
-    if (bus && j->smart)
+    if (j->smart && fake_root[0])
+        fake_smart(j);
+    else if (bus && j->smart)
         ask_smart(bus, j);
     else if (j->smart)
         memset(j->smart_of, 0, sizeof j->smart_of);

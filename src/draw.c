@@ -1130,9 +1130,26 @@ static void card_disk(Card *k, const Model *m, int i)
                 g_snprintf(v, sizeof v, "%d", d->smart.attrs);
                 c_row(k, "Failing attributes", v, NULL, &c->crit);
             }
+            if (d->smart.life >= 0) {
+                g_snprintf(v, sizeof v, "%d %%", d->smart.life);
+                c_row(k, "Life left", v, NULL, d->smart.life <= c->disk_life_crit ? &c->crit : d->smart.life <= c->disk_life_warn ? &c->warn : NULL);
+            }
+            if (d->smart.written > 0) {
+                fmt_bytes(v, sizeof v, d->smart.written, c->byte_base);
+                c_row(k, "Written in its life", v, NULL, NULL);
+            }
             if (d->smart.hours > 0) {
-                g_snprintf(v, sizeof v, "%.1f years (%.0f h)", d->smart.hours / 8766, d->smart.hours);
+                if (d->smart.hours < 48)
+                    g_snprintf(v, sizeof v, "%.0f h", d->smart.hours);
+                else if (d->smart.hours < 8766 / 4.0)
+                    g_snprintf(v, sizeof v, "%.0f days (%.0f h)", d->smart.hours / 24, d->smart.hours);
+                else
+                    g_snprintf(v, sizeof v, "%.1f years (%.0f h)", d->smart.hours / 8766, d->smart.hours);
                 c_row(k, "Powered on", v, NULL, NULL);
+            }
+            if (d->smart.cycles > 0) {
+                g_snprintf(v, sizeof v, "%d times", d->smart.cycles);
+                c_row(k, "Switched on", v, NULL, NULL);
             }
             if (d->smart.test[0])
                 c_row(k, "Last self-test", d->smart.test, NULL, strcmp(d->smart.test, "success") ? &c->warn : NULL);

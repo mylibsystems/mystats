@@ -28,6 +28,7 @@ typedef struct {
     char disk_ignore[160], net_ignore[160], net_unit[8], sensor[64], hidden[1024];
     gboolean disk_smart;
     int smart_every_s;
+    int disk_life_warn, disk_life_crit; /* a solid-state disk with this much life left or less is coloured */
     int mounts_every_s, disk_temp_every_s, battery_every_s, sensors_every_s, sensors_rescan_s;
     gboolean net_shares; /* the disks mounted over the network, on the network's card */
     int shares_every_s;

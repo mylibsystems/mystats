@@ -100,6 +100,11 @@ class CollectTest(Machine):
         # a disk: how fast it spins and talks, its firmware, and the USB box it sits in by the box's own name
         self.assertEqual((d["disk.sdb.tech.HARDWARE.Spins"], d["disk.sdb.tech.HARDWARE.SATA"]), ("7200 rpm", "3 Gb/s"))
         self.assertEqual((d["disk.sdb.tech.HARDWARE.Firmware"], d["disk.sdb.tech.HARDWARE.Table"]), ("02.01A02", "GPT"))
+        # a disk on a port of the computer: the speed the kernel settled with it, not the disk's own shorter list
+        self.assertEqual(d["disk.sda.tech.HARDWARE.SATA"], "6 Gb/s")
+        # what a disk tells of its health and wear: life left, written in its life, times switched on
+        self.assertEqual(d["disk.sda.smart"], "2 bad=0 hours=30 life=97 written=765510000000 cycles=8")
+        self.assertEqual(d["disk.sdb.smart"], "3 bad=2 hours=52665 life=-1 written=0 cycles=0")
         self.assertEqual((d["disk.sdb.tech.HARDWARE.Sector"], d["disk.sdb.tech.HARDWARE.Serial"]), ("512 / 4096", "FK-123"))
         self.assertEqual(d["disk.sdb.tech.HARDWARE.USB box"], "BOXCO FAKE STICK (uas)")
         self.assertEqual(d["network.eth0.tech.HARDWARE.MTU"], "1500")

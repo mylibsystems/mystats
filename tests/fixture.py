@@ -155,6 +155,9 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
         write(root, f"{base}/{name}1/size", str(sectors - 2048))
         link(root, f"/sys/block/{name}", f"../devices/{where}/block/{name}")
     disk("sda", 1000000000, "FAKE HDD 500", "pci0000:00/ata1/host0", 1, 0, 2048 * (1 + 4 * step), 4096 * (1 + step))
+    # the speed the kernel settled with the disk on the first port, and what the disks tell of their health
+    write(root, "/sys/class/ata_link/link1/sata_spd", "6.0 Gbps")
+    write(root, "/smart.ini", "[sda]\nhours=30\nlife=97\nwritten_mb=765510\ncycles=8\ntest=success\n\n[sdb]\nhours=52665\nbad=2\n")
     if usb_disk:
         disk("sdb", 200000000, "FAKE STICK", "pci0000:00/usb1/1-1/host6", 0, 1, 1000, 2000)
         link(root, "/dev/disk/by-label/DATA", "../../sdb1")

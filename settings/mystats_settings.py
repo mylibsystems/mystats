@@ -116,6 +116,8 @@ PAGES = [
         ("Health", [
             ("disk", "smart", "Show the SMART health", "What each disk says of itself: status, bad sectors, hours powered on. Asked from the system's disk service, which wakes no disk and needs no password.", "switch", None),
             ("disk", "smart_every_s", "Asked every, seconds", "Only while a popup is open.", "spin", (5, 86400)),
+            ("disk", "life_warn_percent", "Life left: warn at, percent", "A solid-state disk with this much of its life left or less is shown in the warning colour.", "spin", (0, 100)),
+            ("disk", "life_crit_percent", "Life left: critical at, percent", "And in the critical colour at this much or less.", "spin", (0, 100)),
         ]),
     ]),
     kind_page("network", [

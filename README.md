@@ -31,7 +31,7 @@ macOS, made for Xubuntu.
   | Processor | load chart; system, user, waiting, idle; temperature; frequency; load average; uptime; every thread; busiest processes |
   | Graphics | usage chart, temperature, frequency, memory, driver (Intel i915, AMD amdgpu; others as far as the kernel tells); each connected display: its name and maker, picture and refresh rate, size in inches, density, year, refresh range, signal, and the brightness of the laptop's own panel |
   | Memory | usage chart; applications, cache, free; swap; compressed memory (zram); largest processes |
-  | Disks | read and write chart and speeds, how busy, temperature, totals since start, SMART health (status, bad sectors, hours powered on, last self-test), every mounted volume with its space |
+  | Disks | read and write chart and speeds, how busy, temperature, totals since start, SMART health (status, bad sectors, the life a solid-state disk has left, what was written to it in its life, hours powered on, times switched on, last self-test), every mounted volume with its space |
   | Networks | download and upload chart and speeds, link speed, Wi-Fi network, signal and band, IPv4, IPv6, MAC, totals; the VPN running over it; the disks mounted over the network, by server (how full each mount is) |
   | Bluetooth | radio on or off, transfer speed with its chart and totals, the devices it knows and which are connected; of each device what it is (headphones, speaker, keyboard, mouse, gamepad, watch, phone, hearing aid and many more), what it can do (A2DP, HFP, HID, LE Audio...), its battery, signal, the audio codec in use (SBC, AAC, aptX, aptX HD, LDAC, LC3...) and what it plays |
   | Sound | the volume of the output in use, muted or not, what it plays through (speakers, headphones), its format and Bluetooth codec, the microphone and its level, the programs playing and recording now, the other outputs and inputs, the sound server |
@@ -97,7 +97,7 @@ whenever it changes. `mystats --defaults` prints every key with its default.
 | `popup` | `card_width_px` (300), `chart_height_px`, `top_processes` (5), `opacity_percent` (100: a card is solid; lower lets the windows behind show through) |
 | `cpu`, `gpu`, `memory`, `disk`, `network`, `bluetooth`, `sound`, `usb`, `keyboard`, `pointer`, `camera`, `battery`, `sensors` | `enabled`, `widgets` (in the order drawn: `icon`, `label`, `mini`, `line_chart`, `bar_chart`, `pie_chart`, `speed`, `battery`) |
 | `gpu` | `show_asleep` (false: a powered-down card is not shown) |
-| `disk` | `ignore` (name prefixes never shown), `mounts_every_s`, `temperature_every_s`, `smart` (true), `smart_every_s` |
+| `disk` | `ignore` (name prefixes never shown), `mounts_every_s`, `temperature_every_s`, `smart` (true), `smart_every_s`, `life_warn_percent` (20) and `life_crit_percent` (5): a solid-state disk with that much life left or less is coloured |
 | `network` | `show_inactive` (false: no link, not shown), `show_software` (false: a VPN is not an item of its own), `ignore`, `unit` (bytes, bits), `shares` (true: the disks mounted over the network, NFS, Samba, sshfs, are listed on the network's card), `shares_every_s` (60) |
 | `bluetooth` | `show_off` (false: a radio that is switched off is not shown) |
 | `sound` | `programs` (true: the popup lists the programs playing and recording now) |

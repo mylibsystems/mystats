@@ -44,6 +44,8 @@ const ConfigDefault CONFIG_DEFAULTS[] = {
     {"disk", "temperature_every_s", "30"},
     {"disk", "smart", "true"},
     {"disk", "smart_every_s", "60"},
+    {"disk", "life_warn_percent", "20"},
+    {"disk", "life_crit_percent", "5"},
     {"network", "enabled", "true"},
     {"network", "widgets", "speed"},
     {"network", "show_inactive", "false"},
@@ -196,6 +198,8 @@ void config_load(Config *c, const char *path)
     c->disk_temp_every_s = num("disk", "temperature_every_s", 1, 3600);
     c->disk_smart = flag("disk", "smart");
     c->smart_every_s = num("disk", "smart_every_s", 5, 86400);
+    c->disk_life_warn = num("disk", "life_warn_percent", 0, 100);
+    c->disk_life_crit = num("disk", "life_crit_percent", 0, 100);
     g_strlcpy(c->net_ignore, str("network", "ignore"), sizeof c->net_ignore);
     g_strlcpy(c->net_unit, str("network", "unit"), sizeof c->net_unit);
     c->net_show_inactive = flag("network", "show_inactive");

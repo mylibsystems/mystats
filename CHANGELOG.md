@@ -1,3 +1,9 @@
+## v0.16.0 (2026-12-30)
+
+### Feat
+
+- a solid-state disk tells its life left and what was written to it; the SATA speed is the one the link runs at
+
 ## v0.15.0 (2026-12-18)
 
 ### Feat

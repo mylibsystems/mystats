@@ -26,6 +26,16 @@ static GDBusConnection *system_bus(void)
     return bus;
 }
 
+static GDBusConnection *session_bus(void)
+{
+    static GDBusConnection *bus;
+    if (bus && g_dbus_connection_is_closed(bus))
+        g_clear_object(&bus);
+    if (!bus && (bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL)))
+        g_dbus_connection_set_exit_on_close(bus, FALSE);
+    return bus;
+}
+
 static GVariant *call(GDBusConnection *bus, const char *service, const char *path, const char *interface, const char *method,
                       GVariant *args, const char *reply)
 {
@@ -727,6 +737,80 @@ static void ask_shares(SlowJob *j)
     g_mutex_unlock(&net_lock);
 }
 
+/* What the media players play: each program that plays music or video (a browser too) puts itself on the session's
+ * bus under org.mpris.MediaPlayer2.<name> and tells its state and the title there. */
+#define MPRIS "org.mpris.MediaPlayer2"
+static void ask_players(GDBusConnection *bus, SlowJob *j)
+{
+    j->n_players = 0;
+    memset(j->player, 0, sizeof j->player);
+    GVariant *names = bus ? call(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames", NULL, "(as)") : NULL;
+    if (!names)
+        return;
+    GVariantIter *it = NULL;
+    const char *name;
+    g_variant_get(names, "(as)", &it);
+    while (g_variant_iter_next(it, "&s", &name) && j->n_players < MAX_PLAYERS) {
+        if (!g_str_has_prefix(name, MPRIS "."))
+            continue;
+        Player *p = &j->player[j->n_players];
+        guint32 pid = 0;
+        GVariant *v = call(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixProcessID",
+                           g_variant_new("(s)", name), "(u)");
+        if (!v)
+            continue;
+        g_variant_get(v, "(u)", &pid);
+        g_variant_unref(v);
+        for (int what = 0; what < 2; what++) {
+            GVariant *inner = NULL;
+            v = call(bus, name, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Get",
+                     g_variant_new("(ss)", MPRIS ".Player", what ? "Metadata" : "PlaybackStatus"), "(v)");
+            if (!v)
+                continue;
+            g_variant_get(v, "(v)", &inner);
+            const char *text = NULL;
+            if (!what && g_variant_is_of_type(inner, G_VARIANT_TYPE_STRING))
+                p->playing = !strcmp(g_variant_get_string(inner, NULL), "Playing");
+            else if (what && g_variant_is_of_type(inner, G_VARIANT_TYPE("a{sv}")) && g_variant_lookup(inner, "xesam:title", "&s", &text))
+                g_strlcpy(p->title, text, sizeof p->title);
+            g_variant_unref(inner);
+            g_variant_unref(v);
+        }
+        p->pid = (int)pid;
+        if (p->title[0])
+            j->n_players++;
+        else
+            memset(p, 0, sizeof *p);
+    }
+    g_variant_iter_free(it);
+    g_variant_unref(names);
+}
+
+/* A test's machine: the players are the groups of <root>/mpris.ini (pid, title, status). */
+static void fake_players(SlowJob *j)
+{
+    char file[300];
+    j->n_players = 0;
+    memset(j->player, 0, sizeof j->player);
+    g_snprintf(file, sizeof file, "%s/mpris.ini", fake_root);
+    GKeyFile *kf = g_key_file_new();
+    if (g_key_file_load_from_file(kf, file, G_KEY_FILE_NONE, NULL)) {
+        gsize n = 0;
+        char **groups = g_key_file_get_groups(kf, &n);
+        for (gsize g = 0; g < n && j->n_players < MAX_PLAYERS; g++) {
+            Player *p = &j->player[j->n_players++];
+            char *title = g_key_file_get_string(kf, groups[g], "title", NULL), *status = g_key_file_get_string(kf, groups[g], "status", NULL);
+            p->pid = g_key_file_get_integer(kf, groups[g], "pid", NULL);
+            g_strlcpy(p->title, title ? title : "", sizeof p->title);
+            p->playing = status && !strcmp(status, "Playing");
+            g_free(title);
+            g_free(status);
+        }
+        g_strfreev(groups);
+    }
+    g_key_file_free(kf);
+}
+
 static void run(SlowJob *j)
 {
     for (int i = 0; i < j->n_mounts; i++)
@@ -749,6 +833,10 @@ static void run(SlowJob *j)
         ask_bluez(bus, j);
     else if (j->bluez)
         memset(j->bt_of, 0, sizeof j->bt_of);
+    if (j->players && fake_root[0])
+        fake_players(j);
+    else if (j->players)
+        ask_players(session_bus(), j);
 }
 
 /* ------------------------------------------------------------------ the lane */

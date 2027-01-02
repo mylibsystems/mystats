@@ -649,6 +649,17 @@ class UsesTest(Machine):
         self.assertEqual(d["gpu.card0.top0"], f"player|-1.0|{2048 * 1024}|video")
         self.assertEqual(d["gpu.card0.top1"], f"painter|-1.0|{4096 * 1024}|")
 
+    def test_the_helpers_of_a_program_are_one_line_under_its_name(self):
+        self.machine(first={"helpers": True})
+        d = self.dump()
+        self.assertEqual(d["gpu.card0.top0"], f"firefox|20.0|{1536 * 1024}|video")
+        self.assertEqual(d["gpu.card0.top1"], f"player|15.0|{2048 * 1024}|video")
+        self.assertEqual(d["gpu.card0.top2"], f"painter|5.0|{4096 * 1024}|")
+        # what each plays: the browser tells the desktop, the player's audio stream carries its title
+        self.assertEqual(d["gpu.card0.top0.title"], "A Film")
+        self.assertEqual(d["gpu.card0.top1.title"], "Song · Artist")
+        self.assertNotIn("gpu.card0.top2.title", d)
+
     def test_a_card_that_sleeps_lists_nobody(self):
         self.machine(first={"gpu_asleep": True})
         self.assertNotIn("gpu.card0.top0", self.dump())
@@ -669,7 +680,8 @@ class UsesTest(Machine):
     def test_who_uses_the_network_and_a_vpn_counts_for_the_network_in_use(self):
         self.machine()
         d = self.dump()
-        self.assertEqual(d["network.eth0.top0"], f"fetcher|{MB + MB // 2}|{MB // 4}")
+        # its speed now both ways, and all its connections have carried: 6500 bytes at the first reading, then 3.5 MB more
+        self.assertEqual(d["network.eth0.top0"], f"fetcher|{MB + MB // 2 + MB // 4}|{6500 + 3 * MB + MB // 2}")
         self.assertNotIn("network.tun0.top0", d)
 
     def test_what_drains_the_battery(self):
@@ -695,7 +707,7 @@ class UsesTest(Machine):
     def test_the_processes_that_play_and_record(self):
         self.machine()
         d = self.dump()
-        self.assertEqual(d["sound.playing.0.process"], "fakeplayer|bluetooth")
+        self.assertEqual(d["sound.playing.0.process"], "player|bluetooth")
         self.assertEqual(d["sound.playing.1.process"], "browser|")
         self.assertEqual(d["sound.recording.0.process"], "fakecall|")
 

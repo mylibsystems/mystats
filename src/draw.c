@@ -1097,7 +1097,7 @@ static void card_gpu(Card *k, const Model *m, int i)
         c_row(k, "Driver", g->driver, NULL, NULL);
     if (MIN(g->n_top, k->top_rows) > 0) { /* who uses the card: by its time on it, or (a driver that counts none) who decodes video, then by memory */
         c_section(k, "TOP PROCESSES");
-        for (int j = 0; j < MIN(g->n_top, k->top_rows); j++) {
+        for (int j = 0, room = k->top_rows; j < g->n_top && room > 0; j++, room--) {
             const Use *u = &g->top[j];
             char size[24] = "";
             if (u->b > 0)
@@ -1106,7 +1106,7 @@ static void card_gpu(Card *k, const Model *m, int i)
                 g_snprintf(v, sizeof v, "%s%.1f %%", u->mark ? "video · " : "", u->a);
             else
                 g_snprintf(v, sizeof v, "%s%s%s", u->mark ? "video" : "", u->mark && size[0] ? " · " : "", size);
-            c_row(k, u->name, v, NULL, NULL);
+            c_row(k, u->name, u->note[0] ? u->note : v, NULL, NULL); /* what it plays, as the sound's card tells it */
         }
     }
 }
@@ -1307,11 +1307,13 @@ static void card_net(Card *k, const Model *m, int i)
     if (!n->software) /* under the network in use, wired or wireless alike */
         c_shares(k, m);
     if (MIN(n->n_top, k->top_rows) > 0) { /* who sends and receives over it now */
-        char rate[48];
+        char rate[48], total[24], both[80];
         c_section(k, "TOP PROCESSES");
-        for (int j = 0; j < MIN(n->n_top, k->top_rows); j++) {
-            fmt_rate(rate, sizeof rate, n->top[j].a + n->top[j].b, k->c, TRUE);
-            c_row(k, n->top[j].name, rate, NULL, NULL);
+        for (int j = 0; j < MIN(n->n_top, k->top_rows); j++) { /* by what each has carried in all; its speed now beside it */
+            fmt_bytes(total, sizeof total, n->top[j].b, k->c->byte_base);
+            fmt_rate(rate, sizeof rate, n->top[j].a, k->c, TRUE);
+            g_snprintf(both, sizeof both, "%s · %s", rate, total);
+            c_row(k, n->top[j].name, n->top[j].a > 0 ? both : total, NULL, NULL);
         }
     }
 }
@@ -1402,7 +1404,10 @@ static void card_bat(Card *k, const Model *m, int i)
         char watts[24];
         c_section(k, "TOP PROCESSES");
         for (int j = 0; j < MIN(m->n_top_bat, k->top_rows); j++) {
-            g_snprintf(watts, sizeof watts, "≈ %.1f W", m->top_bat[j].a);
+            if (m->top_bat[j].a >= 0)
+                g_snprintf(watts, sizeof watts, "≈ %.1f W", m->top_bat[j].a);
+            else /* on mains: its share of what the processes take */
+                g_snprintf(watts, sizeof watts, "%.0f %%", m->top_bat[j].b);
             c_row(k, m->top_bat[j].name, watts, NULL, NULL);
         }
     }

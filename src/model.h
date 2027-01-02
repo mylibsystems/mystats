@@ -22,6 +22,7 @@
 #define MAX_CAMS 4
 #define MAX_INPUTS 16
 #define MAX_USB 16
+#define MAX_PLAYERS 6
 
 typedef enum { K_CPU, K_GPU, K_MEM, K_DISK, K_NET, K_BAT, K_SENS, K_BT, K_SOUND, K_CAM, K_KBD, K_PTR, K_USB, K_COUNT } Kind;
 extern const char *const KIND_NAMES[K_COUNT]; /* cpu gpu memory disk network battery sensors bluetooth sound camera keyboard pointer usb */
@@ -64,6 +65,7 @@ typedef struct {
     char name[32];
     double a, b;
     gboolean mark;
+    char note[72]; /* what it plays, when it tells: the title */
 } Use;
 
 typedef struct {
@@ -142,7 +144,7 @@ typedef struct {
     int speed, mtu, signal_dbm, quality; /* speed in Mb/s, quality in percent; <= 0 = unknown */
     char duplex[8], mac[20], ip4[48], ip6[64], ssid[36], state[12];
     Hist h_rx, h_tx;
-    Use top[MAX_TOP]; /* a: bytes a second received, b: sent */
+    Use top[MAX_TOP]; /* a: bytes a second now, both ways; b: bytes in all, of its open connections and since the card opened */
     int n_top;
 } Net;
 
@@ -269,6 +271,13 @@ typedef struct {
     guint64 rss;
 } Proc;
 
+/* A media player (a browser is one while it plays), as it tells the desktop of itself. */
+typedef struct {
+    int pid;
+    char title[72];
+    gboolean playing;
+} Player;
+
 typedef struct {
     Cpu cpu;
     Mem mem;
@@ -304,9 +313,11 @@ typedef struct {
     Hist h_temp;
     Proc top_cpu[MAX_TOP], top_mem[MAX_TOP];
     int n_top;
-    Use top_bat[MAX_TOP]; /* a: watts of the battery's draw put down to it (an estimate), b: percent of a core */
+    Use top_bat[MAX_TOP]; /* a: watts of the battery's draw put down to it (an estimate; < 0 on mains), b: its share of the processes' work, percent */
     int n_top_bat;
     gint64 t_use;
+    Player player[MAX_PLAYERS];
+    int n_player;
     GHashTable *proc_prev;
     gint64 t_prev, t_sens, t_scan, t_mounts, t_bat, t_dtemp, t_gpu, t_top, t_smart, t_shares, t_tech_cpu, t_tech_mem, t_tech_gpu, t_tech_disk, t_tech_net, t_tech_bt, t_periph;
     guint64 tick;

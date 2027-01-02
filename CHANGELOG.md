@@ -1,3 +1,9 @@
+## v0.18.0 (2027-01-02)
+
+### Feat
+
+- the graphics line tells what plays, a helper goes by its program, the network list is by totals, the battery list is there on mains
+
 ## v0.17.0 (2027-01-02)
 
 ### Feat

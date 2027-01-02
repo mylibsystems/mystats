@@ -1,3 +1,9 @@
+## v0.19.0 (2027-01-02)
+
+### Feat
+
+- a python or a shell goes by what it runs on every card, the disk list is by totals, a display's year is not told
+
 ## v0.18.0 (2027-01-02)
 
 ### Feat

@@ -1,3 +1,9 @@
+## v0.17.0 (2027-01-02)
+
+### Feat
+
+- the cards of the graphics, disks, networks, sound, Bluetooth and battery list the processes that use the device most
+
 ## v0.16.0 (2026-12-30)
 
 ### Feat

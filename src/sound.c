@@ -97,6 +97,8 @@ gboolean sound_from_file(const char *file, Sound *s)
             t->volume = g_key_file_has_key(kf, groups[g], "volume", NULL) ? NUM("volume") : -1;
             t->muted = FLAG("muted");
             t->paused = FLAG("paused");
+            TEXT("process", t->proc);
+            t->bluetooth = FLAG("bluetooth");
         }
     }
 #undef TEXT
@@ -199,9 +201,11 @@ static void sink_cb(pa_context *c, const pa_sink_info *i, int eol, void *unused)
         one_done();
         return;
     }
-    if (build.n_out < MAX_SND_DEV)
+    if (build.n_out < MAX_SND_DEV) {
         device(&build.out[build.n_out++], i->description, &i->volume, i->mute, i->state == PA_SINK_RUNNING,
                i->name && !strcmp(i->name, def_sink), i->active_port ? i->active_port->description : NULL, &i->sample_spec, i->proplist);
+        build.out[build.n_out - 1].index = i->index;
+    }
 }
 
 static void source_cb(pa_context *c, const pa_source_info *i, int eol, void *unused)
@@ -212,9 +216,11 @@ static void source_cb(pa_context *c, const pa_source_info *i, int eol, void *unu
     }
     if (i->monitor_of_sink != PA_INVALID_INDEX) /* what an output plays, heard back: not a microphone */
         return;
-    if (build.n_in < MAX_SND_DEV)
+    if (build.n_in < MAX_SND_DEV) {
         device(&build.in[build.n_in++], i->description, &i->volume, i->mute, i->state == PA_SOURCE_RUNNING,
                i->name && !strcmp(i->name, def_source), i->active_port ? i->active_port->description : NULL, &i->sample_spec, i->proplist);
+        build.in[build.n_in - 1].index = i->index;
+    }
 }
 
 static void stream(SndStream *t, const char *name, pa_proplist *props, const pa_cvolume *volume, gboolean has_volume, int mute, int corked)
@@ -229,6 +235,17 @@ static void stream(SndStream *t, const char *name, pa_proplist *props, const pa_
     t->volume = has_volume ? percent(volume) : -1;
     t->muted = mute != 0;
     t->paused = corked != 0;
+    const char *binary = pa_proplist_gets(props, "application.process.binary");
+    g_strlcpy(t->proc, binary ? binary : "", sizeof t->proc);
+}
+
+/* The device with this number is a Bluetooth one. */
+static gboolean on_bluetooth(const SndDev *list, int n, guint32 index)
+{
+    for (int i = 0; i < n; i++)
+        if (list[i].index == index)
+            return list[i].bluetooth;
+    return FALSE;
 }
 
 static void playing_cb(pa_context *c, const pa_sink_input_info *i, int eol, void *unused)
@@ -237,8 +254,10 @@ static void playing_cb(pa_context *c, const pa_sink_input_info *i, int eol, void
         one_done();
         return;
     }
-    if (build.n_play < MAX_SND_STREAM)
+    if (build.n_play < MAX_SND_STREAM) {
         stream(&build.play[build.n_play++], i->name, i->proplist, &i->volume, i->has_volume, i->mute, i->corked);
+        build.play[build.n_play - 1].bluetooth = on_bluetooth(build.out, build.n_out, i->sink);
+    }
 }
 
 static void recording_cb(pa_context *c, const pa_source_output_info *i, int eol, void *unused)
@@ -251,8 +270,10 @@ static void recording_cb(pa_context *c, const pa_source_output_info *i, int eol,
     /* a volume mixer watching the level is not somebody recording */
     if ((media && !strcmp(media, "Peak detect")) || (id && strstr(id, "pavucontrol")))
         return;
-    if (build.n_rec < MAX_SND_STREAM)
+    if (build.n_rec < MAX_SND_STREAM) {
         stream(&build.rec[build.n_rec++], i->name, i->proplist, &i->volume, i->has_volume, i->mute, i->corked);
+        build.rec[build.n_rec - 1].bluetooth = on_bluetooth(build.in, build.n_in, i->source);
+    }
 }
 
 static void unref(pa_operation *o)

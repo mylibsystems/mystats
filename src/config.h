@@ -22,7 +22,7 @@ typedef struct {
     Kind order[K_COUNT];
     int n_order;
     int max_width_pct, spacing, chart_w, bar_w, label_pct, value_pct;
-    int card_w, top_n, chart_h, popup_opacity;
+    int card_w, top_n, dev_top_n, chart_h, popup_opacity;
     gboolean enabled[K_COUNT];
     char widgets[K_COUNT][96];
     char disk_ignore[160], net_ignore[160], net_unit[8], sensor[64], hidden[1024];
@@ -35,6 +35,7 @@ typedef struct {
     gboolean net_show_inactive, net_show_software, bat_percent, gpu_show_asleep, bt_show_off, snd_programs, kbd_buttons, usb_hubs;
     int periph_every_s; /* cameras, keyboards, pointing devices and USB: looked for this often */
     double load_warn, load_crit, temp_warn, temp_crit, bat_low;
+    double bat_idle_watts; /* what the computer draws with nothing running: no process is charged for it */
     Rgba accent, second, ok, warn, crit;
 } Config;
 

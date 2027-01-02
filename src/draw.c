@@ -825,6 +825,7 @@ typedef struct {
     double x, y, w;
     gboolean with_gear;
     Rect *gear;
+    int top_rows; /* of the processes that use the device: as many as leave the card under the panel */
 } Card;
 
 /* The picture, the name and a line under it; at the right a ring with a percentage, or a word. */
@@ -1094,6 +1095,20 @@ static void card_gpu(Card *k, const Model *m, int i)
     }
     if (g->driver[0])
         c_row(k, "Driver", g->driver, NULL, NULL);
+    if (MIN(g->n_top, k->top_rows) > 0) { /* who uses the card: by its time on it, or (a driver that counts none) who decodes video, then by memory */
+        c_section(k, "TOP PROCESSES");
+        for (int j = 0; j < MIN(g->n_top, k->top_rows); j++) {
+            const Use *u = &g->top[j];
+            char size[24] = "";
+            if (u->b > 0)
+                fmt_bytes(size, sizeof size, u->b, c->byte_base);
+            if (g->top_timed)
+                g_snprintf(v, sizeof v, "%s%.1f %%", u->mark ? "video · " : "", u->a);
+            else
+                g_snprintf(v, sizeof v, "%s%s%s", u->mark ? "video" : "", u->mark && size[0] ? " · " : "", size);
+            c_row(k, u->name, v, NULL, NULL);
+        }
+    }
 }
 
 static void card_disk(Card *k, const Model *m, int i)
@@ -1168,6 +1183,13 @@ static void card_disk(Card *k, const Model *m, int i)
             g_snprintf(v, sizeof v, "%s of %s", a, b);
             double pct = mt->total ? 100.0 * (double)mt->used / (double)mt->total : 0;
             c_bar(k, mt->path, v, pct / 100, level(c, pct, c->accent));
+        }
+    }
+    if (MIN(d->n_top, k->top_rows) > 0) { /* who reads and writes it now */
+        c_section(k, "TOP PROCESSES");
+        for (int j = 0; j < MIN(d->n_top, k->top_rows); j++) {
+            fmt_rate(v, sizeof v, d->top[j].a + d->top[j].b, c, FALSE);
+            c_row(k, d->top[j].name, v, NULL, NULL);
         }
     }
 }
@@ -1284,6 +1306,14 @@ static void card_net(Card *k, const Model *m, int i)
     }
     if (!n->software) /* under the network in use, wired or wireless alike */
         c_shares(k, m);
+    if (MIN(n->n_top, k->top_rows) > 0) { /* who sends and receives over it now */
+        char rate[48];
+        c_section(k, "TOP PROCESSES");
+        for (int j = 0; j < MIN(n->n_top, k->top_rows); j++) {
+            fmt_rate(rate, sizeof rate, n->top[j].a + n->top[j].b, k->c, TRUE);
+            c_row(k, n->top[j].name, rate, NULL, NULL);
+        }
+    }
 }
 
 static void card_bat(Card *k, const Model *m, int i)
@@ -1368,6 +1398,48 @@ static void card_bat(Card *k, const Model *m, int i)
             c_bar(k, m->periph[j].name, v, m->periph[j].pct / 100, m->periph[j].pct <= c->bat_low ? c->crit : c->ok);
         }
     }
+    if (i == 0 && MIN(m->n_top_bat, k->top_rows) > 0) { /* what drains it: the draw above the idle computer's, by the processor time each takes */
+        char watts[24];
+        c_section(k, "TOP PROCESSES");
+        for (int j = 0; j < MIN(m->n_top_bat, k->top_rows); j++) {
+            g_snprintf(watts, sizeof watts, "≈ %.1f W", m->top_bat[j].a);
+            c_row(k, m->top_bat[j].name, watts, NULL, NULL);
+        }
+    }
+}
+
+/* The processes behind what plays and records now: those at it first, the paused last; `bluetooth`: only what
+ * goes through a Bluetooth device. */
+static void c_sound_top(Card *k, const Sound *s, gboolean bluetooth)
+{
+    const char *listed[MAX_TOP];
+    int n = 0;
+    for (int pass = 0; pass < 3; pass++) /* playing, recording, paused */
+        for (int side = 0; side < 2; side++)
+            for (int i = 0, count = side ? s->n_rec : s->n_play; i < count && n < MIN(k->c->dev_top_n, k->top_rows); i++) {
+                const SndStream *t = side ? &s->rec[i] : &s->play[i];
+                const char *name = t->proc[0] ? t->proc : t->app;
+                gboolean again = FALSE;
+                char v[32];
+                if ((bluetooth && !t->bluetooth) || !name[0] || (t->paused ? 2 : side) != pass)
+                    continue;
+                for (int j = 0; j < n; j++)
+                    again |= !strcmp(listed[j], name);
+                if (again)
+                    continue;
+                if (t->paused)
+                    g_strlcpy(v, "Paused", sizeof v);
+                else if (side)
+                    g_strlcpy(v, "Recording", sizeof v);
+                else if (t->volume >= 0)
+                    g_snprintf(v, sizeof v, "Playing · %d %%", t->volume);
+                else
+                    g_strlcpy(v, "Playing", sizeof v);
+                if (!n)
+                    c_section(k, "TOP PROCESSES");
+                c_row(k, name, v, NULL, t->paused ? &k->p.dim : NULL);
+                listed[n++] = name;
+            }
 }
 
 static void card_bt(Card *k, const Model *m, int i)
@@ -1434,6 +1506,8 @@ static void card_bt(Card *k, const Model *m, int i)
             }
         }
     }
+    if (i == 0 && b->on)
+        c_sound_top(k, &m->sound, TRUE);
 }
 
 /* A program that plays or records: its name, and what it plays (or how loud) */
@@ -1507,6 +1581,7 @@ static void card_sound(Card *k, const Model *m)
         c_section(k, "DETAILS");
         c_row(k, "Sound server", s->server, NULL, NULL);
     }
+    c_sound_top(k, s, FALSE);
 }
 
 static void card_cam(Card *k, const Model *m)
@@ -1691,10 +1766,10 @@ static void card_tech(Card *k, const Model *m, Kind kind, int i)
 }
 
 /* Draws the inside of one card at x, y; returns its height. */
-static double card(cairo_t *cr, const Model *m, const Config *c, const Pal *p, Kind kind, int i, double x, double y, double w,
-                   gboolean with_gear, Rect *gear_rect)
+static double card_at(cairo_t *cr, const Model *m, const Config *c, const Pal *p, Kind kind, int i, double x, double y, double w,
+                      gboolean with_gear, Rect *gear_rect, int top_rows)
 {
-    Card k = {cr, c, *p, x + CARD_PAD, y + CARD_PAD, w - 2 * CARD_PAD, with_gear, gear_rect};
+    Card k = {cr, c, *p, x + CARD_PAD, y + CARD_PAD, w - 2 * CARD_PAD, with_gear, gear_rect, top_rows};
     switch (kind) {
     case K_CPU: card_cpu(&k, m); break;
     case K_MEM: card_mem(&k, m); break;
@@ -1713,6 +1788,46 @@ static double card(cairo_t *cr, const Model *m, const Config *c, const Pal *p, K
     if (facts_of(m, kind, i))
         card_tech(&k, m, kind, i);
     return k.y - y + CARD_PAD - 4;
+}
+
+/* A card with the processes that use its device. The card never grows past the room under the panel (`max_h`):
+ * the list gives way, a row at a time, and nothing else on the card does. How many rows fit is worked out once
+ * for a state of the model and kept, the card being laid out to measure and again to paint. */
+static double card(cairo_t *cr, const Model *m, const Config *c, const Pal *p, Kind kind, int i, double x, double y, double w,
+                   gboolean with_gear, Rect *gear_rect, double max_h)
+{
+    static struct {
+        const Model *m;
+        guint64 rev;
+        int kind, i, wanted, rows;
+        double w, max_h;
+    } kept[8];
+    static int next;
+    int rows = c->dev_top_n;
+    gboolean lists = kind == K_GPU || kind == K_DISK || kind == K_NET || kind == K_BAT || kind == K_BT || kind == K_SOUND;
+    if (lists && rows > 0 && max_h > 0) {
+        int at = -1;
+        for (int j = 0; j < 8; j++)
+            if (kept[j].m == m && kept[j].rev == m->rev && kept[j].kind == (int)kind && kept[j].i == i && kept[j].wanted == rows &&
+                kept[j].w == w && kept[j].max_h == max_h)
+                at = j;
+        if (at < 0) {
+            at = next;
+            next = (next + 1) % 8;
+            kept[at].m = m;
+            kept[at].rev = m->rev;
+            kept[at].kind = (int)kind;
+            kept[at].i = i;
+            kept[at].wanted = rows;
+            kept[at].w = w;
+            kept[at].max_h = max_h;
+            while (rows > 0 && card_at(draw_scratch(), m, c, p, kind, i, 0, 0, w, with_gear, NULL, rows) > max_h)
+                rows--;
+            kept[at].rows = rows;
+        }
+        rows = kept[at].rows;
+    }
+    return card_at(cr, m, c, p, kind, i, x, y, w, with_gear, gear_rect, rows);
 }
 
 void draw_popup(cairo_t *cr, const Model *m, const Config *c, gboolean dark, int kind, const char *id, double max_h,
@@ -1750,7 +1865,7 @@ void draw_popup(cairo_t *cr, const Model *m, const Config *c, gboolean dark, int
                 if (model_visible(m, c, k, i) && clicked == (pass == 0) && (clicked || !alone)) {
                     cards[n].kind = k;
                     cards[n].i = i;
-                    cards[n].h = card(draw_scratch(), m, c, &p, k, i, 0, 0, c->card_w, n == 0, NULL);
+                    cards[n].h = card(draw_scratch(), m, c, &p, k, i, 0, 0, c->card_w, n == 0, NULL, max_h);
                     n++;
                 }
             }
@@ -1773,7 +1888,7 @@ void draw_popup(cairo_t *cr, const Model *m, const Config *c, gboolean dark, int
             src(cr, p.border);
             cairo_set_line_width(cr, 1);
             cairo_stroke(cr);
-            card(cr, m, c, &p, cards[j].kind, cards[j].i, x, y, c->card_w, j == 0, gear_rect);
+            card(cr, m, c, &p, cards[j].kind, cards[j].i, x, y, c->card_w, j == 0, gear_rect, max_h);
         }
         width = x + c->card_w;
         height = MAX(height, y + cards[j].h);

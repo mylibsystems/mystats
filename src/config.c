@@ -29,6 +29,7 @@ const ConfigDefault CONFIG_DEFAULTS[] = {
     {"popup", "card_width_px", "300"},
     {"popup", "chart_height_px", "60"},
     {"popup", "top_processes", "5"},
+    {"popup", "device_processes", "3"},
     {"popup", "opacity_percent", "100"},
     {"cpu", "enabled", "true"},
     {"cpu", "widgets", "line_chart;mini"},
@@ -58,6 +59,7 @@ const ConfigDefault CONFIG_DEFAULTS[] = {
     {"battery", "widgets", "battery"},
     {"battery", "show_percent", "true"},
     {"battery", "every_s", "10"},
+    {"battery", "idle_watts", "10"},
     {"sensors", "enabled", "true"},
     {"sensors", "widgets", "icon;mini"},
     {"sensors", "sensor", "hottest"},
@@ -188,6 +190,7 @@ void config_load(Config *c, const char *path)
     c->card_w = num("popup", "card_width_px", 240, 600);
     c->chart_h = num("popup", "chart_height_px", 24, 240);
     c->top_n = num("popup", "top_processes", 0, MAX_TOP);
+    c->dev_top_n = num("popup", "device_processes", 0, MAX_TOP);
     c->popup_opacity = num("popup", "opacity_percent", 20, 100);
     for (int k = 0; k < K_COUNT; k++) {
         c->enabled[k] = flag(KIND_NAMES[k], "enabled");
@@ -213,6 +216,7 @@ void config_load(Config *c, const char *path)
     c->usb_hubs = flag("usb", "hubs");
     c->periph_every_s = num("general", "peripherals_every_s", 1, 3600);
     c->battery_every_s = num("battery", "every_s", 1, 3600);
+    c->bat_idle_watts = num("battery", "idle_watts", 0, 500);
     g_strlcpy(c->sensor, str("sensors", "sensor"), sizeof c->sensor);
     c->sensors_every_s = num("sensors", "every_s", 1, 3600);
     c->sensors_rescan_s = num("sensors", "rescan_s", 1, 86400);

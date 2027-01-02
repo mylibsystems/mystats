@@ -94,7 +94,7 @@ def peripherals(root, camera_on, caps_on, usb_stick):
 
 
 def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, bluetooth_off=False, patches_off=False, sound_off=False, sound_muted=False,
-          peripherals_off=False, camera_on=False, caps_on=False, usb_stick=False):
+          peripherals_off=False, camera_on=False, caps_on=False, usb_stick=False, gpu_untimed=False):
     # what the Bluetooth service tells of the radio and its devices
     write(root, "/bluez.ini", '[hci0]\nname=fake-laptop\naddress=AA:BB:CC:00:00:01\nversion=6\npairable=true\n\n[buds]\nadapter=hci0\nname=Fake Buds\naddress=11:22:33:44:55:66\nclass=0x240418\nicon=audio-headphones\nconnected=true\npaired=true\ntrusted=true\nbattery=80\nuuids=0000110b-0000-1000-8000-00805f9b34fb;0000110e-0000-1000-8000-00805f9b34fb;0000111e-0000-1000-8000-00805f9b34fb;00001200-0000-1000-8000-00805f9b34fb\ncodec=255\nconfiguration=d70000002400\nstate=active\nvolume=100\ntrack=Song · Artist\n\n[keys]\nadapter=hci0\nname=Fake Keys\naddress=11:22:33:44:55:77\nclass=0x000540\npaired=true\nuuids=00001124-0000-1000-8000-00805f9b34fb\n\n[band]\nadapter=hci0\nname=Fake Band\naddress=11:22:33:44:55:88\nappearance=0x00C1\nlow_energy=true\nconnected=true\npaired=true\nsignal=-60\nuuids=0000180d-0000-1000-8000-00805f9b34fb;0000180f-0000-1000-8000-00805f9b34fb;6e400001-b5a3-f393-e0a9-e50e24dcca9e\n\n[boom]\nadapter=hci0\nname=Fake Boom\naddress=11:22:33:44:55:99\nclass=0x240414\nconnected=true\npaired=true\nuuids=0000110b-0000-1000-8000-00805f9b34fb\ncodec=0\nconfiguration=21150235\nstate=idle\n\n[stranger]\nadapter=hci0\nname=Somebody Else\naddress=11:22:33:44:55:AA\nclass=0x5a020c\n')
     # what the card accelerates, as the helper keeps it
@@ -257,6 +257,7 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
     write(root, "/sys/class/drm/card0/device/power/runtime_status", "suspended" if gpu_asleep else "active")
     write(root, "/sys/class/drm/card0/device/gpu_busy_percent", "42")
     write(root, "/sys/class/drm/card0/device/revision", "0x09")
+    write(root, "/sys/class/drm/card0/device/uevent", "DRIVER=amdgpu\nPCI_SLOT_NAME=0000:01:00.0")
     write(root, "/sys/class/drm/card0/device/boot_vga", "1")
     write(root, "/sys/class/drm/card0/device/power_state", "D3cold" if gpu_asleep else "D0")
     write(root, "/sys/class/drm/card0/device/current_link_speed", "5.0 GT/s PCIe")
@@ -284,8 +285,9 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
               "[output-buds]\nname=Fake Buds\ndefault=true\nbluetooth=true\ncodec=aptx_hd\nvolume=65\nrunning=true\n"
               f"muted={'true' if sound_muted else 'false'}\nrate=48000\nbits=24\nchannels=2\n\n"
               "[input-mic]\nname=Fake Microphone\ndefault=true\nport=Internal Microphone\nvolume=16\nrate=44100\nbits=16\nchannels=1\n\n"
-              "[playing-1]\napp=Fake Player\nmedia=Song · Artist\nvolume=80\n\n[playing-2]\napp=Browser\npaused=true\n\n"
-              "[recording-1]\napp=Fake Call\n")
+              "[playing-1]\napp=Fake Player\nprocess=fakeplayer\nbluetooth=true\nmedia=Song · Artist\nvolume=80\n\n"
+              "[playing-2]\napp=Browser\nprocess=browser\npaused=true\n\n"
+              "[recording-1]\napp=Fake Call\nprocess=fakecall\n")
 
     # bluetooth: one radio with two links, switched on or off
     write(root, "/sys/class/bluetooth/hci0/rfkill1/soft", "1" if bluetooth_off else "0")
@@ -303,6 +305,35 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
 
     if not peripherals_off:
         peripherals(root, camera_on, caps_on, usb_stick)
+
+    # the processes that use the devices
+    def process(pid, name, ticks=0, files=None, io=None, maps=None):
+        write(root, f"/proc/{pid}/stat", f"{pid} ({name}) S 1 1 1 0 -1 0 0 0 0 0 {ticks} 0 0 0 20 0 1 0 100 1000000 0 "
+                                         "18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0")
+        for fd, (target, info) in (files or {}).items():
+            link(root, f"/proc/{pid}/fd/{fd}", target)
+            write(root, f"/proc/{pid}/fdinfo/{fd}", "pos:\t0\nflags:\t02\n" + info)
+        if io:
+            write(root, f"/proc/{pid}/io", f"rchar: 1\nwchar: 1\nsyscr: 1\nsyscw: 1\nread_bytes: {io[0]}\nwrite_bytes: {io[1]}\n"
+                                           "cancelled_write_bytes: 0")
+        if maps:
+            write(root, f"/proc/{pid}/maps", maps)
+        write(root, f"/proc/{pid}/mountinfo", "\n".join(mounts))
+
+    def door(client, kib, ns):  # what the graphics driver tells of an open door to the card
+        return (f"mnt_id:\t25\ndrm-driver:\tamdgpu\ndrm-client-id:\t{client}\ndrm-pdev:\t0000:01:00.0\ndrm-total-vram:\t{kib} KiB\n"
+                + ("" if gpu_untimed else f"drm-engine-gfx:\t{ns} ns\ndrm-engine-capacity-gfx:\t1\n"))
+    # a player that decodes video on the card (15 % of its time, its door held twice) and a painter (5 %, more memory)
+    playing = door(7, 2048, 10**9 + 3 * 10**8 * step)
+    process(4300, "player", ticks=200 + 40 * step, files={5: ("/dev/dri/renderD128", playing), 6: ("/dev/dri/renderD128", playing)},
+            maps="7f0000000000-7f0000001000 r-xp 00000000 08:01 1 /usr/lib/dri/radeonsi_drv_video.so")
+    process(4301, "painter", files={5: ("/dev/dri/card0", door(8, 4096, 5 * 10**8 + 10**8 * step))})
+    # a copier on the USB disk (reads 1 MB/s, writes 2 MB/s) and an indexer on the disk inside (writes 0.5 MB/s)
+    process(4302, "copier", files={3: ("/mnt/data/big.bin", "mnt_id:\t33\n")}, io=(MB + 2 * MB * step, 4 * MB * step))
+    process(4303, "indexer", files={4: ("/home/u/index.db", "mnt_id:\t30\n")}, io=(0, MB * step))
+    # a fetcher with two connections: one over eth0 (1 MB/s down, 0.25 MB/s up), one through the VPN (0.5 MB/s down)
+    process(4304, "fetcher", files={7: ("socket:[9001]", ""), 8: ("socket:[9002]", "")})
+    write(root, "/sockets", f"9001 eth0 {1000 + 2 * MB * step} {500 + MB // 2 * step}\n9002 tun0 {5000 + MB * step} 0")
 
     # one process, for the popup's lists
     stat = "4242 (worker) S 1 1 1 0 -1 0 0 0 0 0 {u} {s} 0 0 20 0 1 0 100 1000000 5000 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0"

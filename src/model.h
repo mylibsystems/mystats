@@ -58,6 +58,14 @@ typedef struct {
     int n;
 } Facts;
 
+/* A process that uses a device now, and how much: what `a` and `b` count is the device's (collect_uses). */
+typedef struct {
+    int pid;
+    char name[32];
+    double a, b;
+    gboolean mark;
+} Use;
+
 typedef struct {
     char model[96];
     int cores;
@@ -85,6 +93,9 @@ typedef struct {
     guint64 vram_used, vram_total, p_rc6;
     Hist h_busy;
     Facts tech;
+    Use top[MAX_TOP]; /* a: percent of the card's time, b: bytes of its memory, mark: it decodes video on it */
+    int n_top;
+    gboolean top_timed; /* the driver tells each process's time on the card; without it `a` says nothing */
 } Gpu;
 
 typedef struct {
@@ -116,6 +127,8 @@ typedef struct {
     int n_mounts;
     SmartInfo smart;
     Hist h_read, h_write;
+    Use top[MAX_TOP]; /* a: bytes a second read, b: written */
+    int n_top;
 } Disk;
 
 typedef struct {
@@ -129,6 +142,8 @@ typedef struct {
     int speed, mtu, signal_dbm, quality; /* speed in Mb/s, quality in percent; <= 0 = unknown */
     char duplex[8], mac[20], ip4[48], ip6[64], ssid[36], state[12];
     Hist h_rx, h_tx;
+    Use top[MAX_TOP]; /* a: bytes a second received, b: sent */
+    int n_top;
 } Net;
 
 typedef struct {
@@ -199,6 +214,7 @@ typedef struct {
     char name[72], port[40], form[40], codec[24]; /* form: 48 kHz, 16-bit, stereo; codec: of a Bluetooth one */
     int volume; /* percent */
     gboolean muted, is_default, running, bluetooth;
+    guint index; /* the server's number of it */
 } SndDev;
 
 /* A program that plays or records now. */
@@ -206,6 +222,8 @@ typedef struct {
     char app[40], media[64];
     int volume; /* percent, < 0 = not told */
     gboolean muted, paused;
+    char proc[32];      /* the process behind it, as it names itself; "" = not told */
+    gboolean bluetooth; /* it plays through, or records from, a Bluetooth device */
 } SndStream;
 
 /* The sound system, as its server (PipeWire, PulseAudio) tells it. The device in use is the first of its list. */
@@ -286,6 +304,9 @@ typedef struct {
     Hist h_temp;
     Proc top_cpu[MAX_TOP], top_mem[MAX_TOP];
     int n_top;
+    Use top_bat[MAX_TOP]; /* a: watts of the battery's draw put down to it (an estimate), b: percent of a core */
+    int n_top_bat;
+    gint64 t_use;
     GHashTable *proc_prev;
     gint64 t_prev, t_sens, t_scan, t_mounts, t_bat, t_dtemp, t_gpu, t_top, t_smart, t_shares, t_tech_cpu, t_tech_mem, t_tech_gpu, t_tech_disk, t_tech_net, t_tech_bt, t_periph;
     guint64 tick;

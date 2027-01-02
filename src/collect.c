@@ -12,6 +12,13 @@
 #include <ifaddrs.h>
 #include <linux/videodev2.h>
 #include <linux/wireless.h>
+#include <linux/inet_diag.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#include <linux/sock_diag.h>
+#include <linux/tcp.h>
+#include <stddef.h>
+#include <sys/time.h>
 #include <netinet/in.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -1368,6 +1375,599 @@ static void collect_top(Model *m, const Config *c, gint64 now)
     memcpy(m->top_cpu, cpu, sizeof cpu);
     memcpy(m->top_mem, mem, sizeof mem);
     m->n_top = n;
+}
+
+/* ------------------------------------------------------------------ who uses a device */
+
+/* The processes that use a device most now, for the card of the graphics, a disk, a network and the battery as the
+ * busiest are for the processor's. All of it is what the kernel tells of a process in /proc, read only while such
+ * a card is open; of another user's process (root's) it tells none of this, so those are not listed.
+ *   graphics  the time the driver counts for each program on the card (amdgpu, newer i915, xe: /proc/<pid>/fdinfo);
+ *             a driver that counts none (older Intel, radeon): who holds the card open, a process that decodes
+ *             video on it first (the card's video driver is loaded in it and it is at work), then by its memory there
+ *   disk      the bytes the process read and wrote (/proc/<pid>/io), on the disk its open files are on
+ *   network   the bytes of its TCP connections, over the network their address is on; the kernel counts no bytes
+ *             for UDP, so what a program sends that way (QUIC, some calls and games) is not in its figure
+ *   battery   the draw above the idle computer's, shared among the processes by the processor time they take */
+typedef struct {
+    int pid;
+    char name[32];
+    double cpu, rd, wr; /* percent of a core; bytes a second read and written */
+    guint64 ticks, rd_b, wr_b;
+    gboolean io;        /* it told its disk bytes */
+    guint disks;        /* bit i: it has a file open on disk i */
+    gboolean on_gpu[MAX_GPUS], timed[MAX_GPUS];
+    guint64 gpu_ns[MAX_GPUS], gpu_mem[MAX_GPUS];
+    double gpu_pct[MAX_GPUS];
+    double rx[MAX_NETS], tx[MAX_NETS];
+} Cand;
+
+typedef struct {
+    guint64 ticks, rd_b, wr_b, gpu_ns[MAX_GPUS];
+    gboolean io, timed[MAX_GPUS];
+} Before;
+
+typedef struct {
+    guint64 inode, rx, tx;
+    int net; /* the network it goes over; < 0 = none that is shown */
+} Sock;
+
+#define USE_SOCKS 2048
+#define USE_FDS 1024   /* of one process, at most this many are looked at */
+#define USE_IO_CANDS 8 /* the busiest readers and writers: only their open files are looked at */
+
+static GHashTable *use_prev;    /* pid -> Before */
+static GHashTable *sock_prev;   /* a connection's number -> its two byte counts */
+static GHashTable *video_known; /* pid -> 1: no video driver in it, 2: one is loaded */
+static gint64 t_video;
+
+static void uses_forget(Model *m)
+{
+    for (int i = 0; i < m->n_gpu; i++)
+        m->gpu[i].n_top = 0;
+    for (int i = 0; i < m->n_disk; i++)
+        m->disk[i].n_top = 0;
+    for (int i = 0; i < m->n_net; i++)
+        m->net[i].n_top = 0;
+    m->n_top_bat = 0;
+    m->t_use = 0;
+    g_clear_pointer(&use_prev, g_hash_table_destroy);
+    g_clear_pointer(&sock_prev, g_hash_table_destroy);
+    g_clear_pointer(&video_known, g_hash_table_destroy);
+}
+
+/* The largest first; a list holds `n` at most. */
+static void use_put(Use *top, double *score, int n, const Cand *p, double a, double b, gboolean mark, double s)
+{
+    for (int i = 0; i < n; i++)
+        if (!top[i].pid || s > score[i]) {
+            memmove(&top[i + 1], &top[i], sizeof(Use) * (size_t)(n - 1 - i));
+            memmove(&score[i + 1], &score[i], sizeof(double) * (size_t)(n - 1 - i));
+            memset(&top[i], 0, sizeof top[i]);
+            top[i].pid = p->pid;
+            g_strlcpy(top[i].name, p->name, sizeof top[i].name);
+            top[i].a = a;
+            top[i].b = b;
+            top[i].mark = mark;
+            score[i] = s;
+            return;
+        }
+}
+
+static int use_count(const Use *top, int n)
+{
+    int count = 0;
+    while (count < n && top[count].pid)
+        count++;
+    return count;
+}
+
+/* A driver that decodes or encodes video on a card (VA-API, VDPAU, NVIDIA's) is loaded in the process. */
+static gboolean decodes_video(int pid)
+{
+    gpointer known;
+    if (!video_known)
+        video_known = g_hash_table_new(NULL, NULL);
+    if (g_hash_table_lookup_extended(video_known, GINT_TO_POINTER(pid), NULL, &known))
+        return GPOINTER_TO_INT(known) == 2;
+    char *maps = NULL;
+    gboolean yes = FALSE;
+    if (g_file_get_contents(P("/proc/%d/maps", pid), &maps, NULL, NULL))
+        yes = strstr(maps, "_drv_video.so") || strstr(maps, "libvdpau_") || strstr(maps, "libnvcuvid") ||
+              strstr(maps, "libnvidia-encode");
+    g_free(maps);
+    g_hash_table_insert(video_known, GINT_TO_POINTER(pid), GINT_TO_POINTER(yes ? 2 : 1));
+    return yes;
+}
+
+/* What the graphics driver tells of one open door to a card: whose card, which program of the card's, its time
+ * on the card and its memory there. A program that holds the door twice is counted once. */
+static void use_drm(Cand *p, const Model *m, char slot[][24], const char *pid, const char *fd, guint *ids, int *n_ids)
+{
+    if (slurp(P("/proc/%s/fdinfo/%s", pid, fd)) <= 0)
+        return;
+    char of[24] = "";
+    guint id = 0;
+    guint64 ns = 0, total = 0, memory = 0;
+    gboolean timed = FALSE, has_total = FALSE;
+    for (char *line = buf, *next; line; line = next) {
+        if ((next = strchr(line, '\n')))
+            *next++ = '\0';
+        char *colon = strchr(line, ':');
+        if (!colon || strncmp(line, "drm-", 4))
+            continue;
+        *colon = '\0';
+        char *v = colon + 1, *end;
+        while (*v == ' ' || *v == '\t')
+            v++;
+        if (!strcmp(line, "drm-pdev")) {
+            g_strlcpy(of, v, sizeof of);
+        } else if (!strcmp(line, "drm-client-id")) {
+            id = (guint)g_ascii_strtoull(v, NULL, 10);
+        } else if (g_str_has_prefix(line, "drm-engine-") && !g_str_has_prefix(line, "drm-engine-capacity-")) {
+            ns += g_ascii_strtoull(v, NULL, 10);
+            timed = TRUE;
+        } else if (g_str_has_prefix(line, "drm-total-") || g_str_has_prefix(line, "drm-memory-")) {
+            guint64 x = g_ascii_strtoull(v, &end, 10);
+            while (*end == ' ')
+                end++;
+            x <<= !strncmp(end, "KiB", 3) ? 10 : !strncmp(end, "MiB", 3) ? 20 : !strncmp(end, "GiB", 3) ? 30 : 0;
+            if (line[4] == 't') {
+                total += x;
+                has_total = TRUE;
+            } else {
+                memory += x;
+            }
+        }
+    }
+    int g = -1;
+    for (int i = 0; i < m->n_gpu; i++)
+        if (of[0] && !strcmp(of, slot[i]))
+            g = i;
+    if (g < 0 && !of[0] && m->n_gpu == 1) /* a card that is on no PCI bus */
+        g = 0;
+    if (g < 0)
+        return;
+    guint key = id * MAX_GPUS + (guint)g;
+    for (int i = 0; i < *n_ids; i++)
+        if (ids[i] == key)
+            return;
+    if (*n_ids < 32)
+        ids[(*n_ids)++] = key;
+    p->on_gpu[g] = TRUE;
+    p->timed[g] |= timed;
+    p->gpu_ns[g] += ns;
+    p->gpu_mem[g] += has_total ? total : memory;
+}
+
+/* The disk a mount is on, by the mount's number in the process's own list of mounts; -1 = none that is shown. */
+static int mount_disk(Model *m, const char *mounts, int id)
+{
+    for (const char *line = mounts; line && *line;) {
+        const char *next = strchr(line, '\n');
+        if (atoi(line) == id) {
+            char devno[32] = "", fs[32] = "", src[256] = "", part[64] = "", target[256] = "";
+            const char *owner = NULL, *sep = strstr(line, " - ");
+            if (!sep || (next && sep > next) || sscanf(line, "%*d %*d %31s", devno) != 1 || sscanf(sep + 3, "%31s %255s", fs, src) != 2)
+                return -1;
+            if (strncmp(devno, "0:", 2) && link_name(P("/sys/dev/block/%s", devno), part, sizeof part, target, sizeof target)) {
+                char *last = strrchr(target, '/');
+                if (last) {
+                    *last = '\0';
+                    owner = strrchr(target, '/');
+                    owner = owner && strcmp(owner + 1, "block") ? owner + 1 : "";
+                }
+            }
+            if (!part[0] && !strncmp(src, "/dev/", 5))
+                g_strlcpy(part, strrchr(src, '/') + 1, sizeof part);
+            Disk *d = part[0] ? disk_of(m, part, owner) : NULL;
+            return d ? (int)(d - m->disk) : -1;
+        }
+        line = next ? next + 1 : NULL;
+    }
+    return -1;
+}
+
+/* The disks the process has files open on. */
+static void use_files(Model *m, Cand *p)
+{
+    struct {
+        int id, disk;
+    } known[32];
+    int n_known = 0, looked = 0;
+    char pid[16], *mounts = NULL;
+    g_snprintf(pid, sizeof pid, "%d", p->pid);
+    DIR *dir = opendir(P("/proc/%s/fd", pid));
+    struct dirent *e;
+    while (dir && looked < USE_FDS && (e = readdir(dir))) {
+        char target[64];
+        if (e->d_name[0] == '.')
+            continue;
+        ssize_t len = readlink(P("/proc/%s/fd/%s", pid, e->d_name), target, sizeof target - 1);
+        if (len <= 0)
+            continue;
+        target[len] = '\0';
+        looked++;
+        if (target[0] != '/' || g_str_has_prefix(target, "/dev/") || g_str_has_prefix(target, "/proc/") ||
+            g_str_has_prefix(target, "/sys/") || g_str_has_prefix(target, "/memfd:"))
+            continue;
+        if (slurp(P("/proc/%s/fdinfo/%s", pid, e->d_name)) <= 0)
+            continue;
+        const char *at = strstr(buf, "mnt_id:");
+        if (!at)
+            continue;
+        int id = atoi(at + 7), disk = -2;
+        for (int i = 0; i < n_known; i++)
+            if (known[i].id == id)
+                disk = known[i].disk;
+        if (disk == -2) {
+            if (!mounts && !g_file_get_contents(P("/proc/%s/mountinfo", pid), &mounts, NULL, NULL))
+                break;
+            disk = mount_disk(m, mounts, id);
+            if (n_known < 32) {
+                known[n_known].id = id;
+                known[n_known++].disk = disk;
+            }
+        }
+        if (disk >= 0)
+            p->disks |= 1u << disk;
+    }
+    if (dir)
+        closedir(dir);
+    g_free(mounts);
+}
+
+/* Every TCP connection of the computer with the bytes it has carried, as the kernel lists them (sock_diag). */
+static int tcp_socks(const Model *m, Sock *out, int max)
+{
+    int n = 0;
+    if (root[0]) { /* a test's machine: "number network received sent" a line */
+        if (slurp(P("/sockets")) <= 0)
+            return 0;
+        for (char *line = buf, *next; line && n < max; line = next) {
+            unsigned long long inode, rx, tx;
+            char name[24];
+            if ((next = strchr(line, '\n')))
+                *next++ = '\0';
+            if (sscanf(line, "%llu %23s %llu %llu", &inode, name, &rx, &tx) == 4) {
+                out[n].inode = inode;
+                out[n].rx = rx;
+                out[n].tx = tx;
+                out[n++].net = model_find(m, K_NET, name);
+            }
+        }
+        return n;
+    }
+    /* the addresses of the networks: a connection goes over the one its own address is on */
+    struct {
+        int family, net;
+        guchar addr[16];
+    } ifs[64];
+    int n_if = 0;
+    struct ifaddrs *all = NULL;
+    if (getifaddrs(&all))
+        return 0;
+    for (struct ifaddrs *a = all; a && n_if < 64; a = a->ifa_next) {
+        int family = a->ifa_addr ? a->ifa_addr->sa_family : 0, at = family ? model_find(m, K_NET, a->ifa_name) : -1;
+        if (at < 0 || (family != AF_INET && family != AF_INET6))
+            continue;
+        memset(&ifs[n_if], 0, sizeof ifs[n_if]);
+        ifs[n_if].family = family;
+        ifs[n_if].net = at;
+        if (family == AF_INET)
+            memcpy(ifs[n_if].addr, &((struct sockaddr_in *)a->ifa_addr)->sin_addr, 4);
+        else
+            memcpy(ifs[n_if].addr, &((struct sockaddr_in6 *)a->ifa_addr)->sin6_addr, 16);
+        n_if++;
+    }
+    freeifaddrs(all);
+    int fd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
+    if (fd < 0)
+        return 0;
+    struct timeval patience = {0, 200000};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof patience);
+    static guint64 reply_words[8192];
+    char *reply = (char *)reply_words;
+    static const guchar mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+    for (int six = 0; six < 2; six++) {
+        struct {
+            struct nlmsghdr h;
+            struct inet_diag_req_v2 r;
+        } ask_it;
+        memset(&ask_it, 0, sizeof ask_it);
+        ask_it.h.nlmsg_len = sizeof ask_it;
+        ask_it.h.nlmsg_type = SOCK_DIAG_BY_FAMILY;
+        ask_it.h.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+        ask_it.r.sdiag_family = six ? AF_INET6 : AF_INET;
+        ask_it.r.sdiag_protocol = IPPROTO_TCP;
+        ask_it.r.idiag_states = ~0u;
+        ask_it.r.idiag_ext = 1 << (INET_DIAG_INFO - 1);
+        if (send(fd, &ask_it, sizeof ask_it, 0) < 0)
+            break;
+        for (gboolean more = TRUE; more;) {
+            ssize_t len = recv(fd, reply, sizeof reply_words, 0);
+            if (len <= 0)
+                break;
+            for (char *at = reply, *stop = reply + len; at + sizeof(struct nlmsghdr) <= stop;) {
+                struct nlmsghdr *h = (struct nlmsghdr *)at;
+                if (h->nlmsg_len < sizeof *h || at + h->nlmsg_len > stop)
+                    break;
+                if (h->nlmsg_type == NLMSG_DONE || h->nlmsg_type == NLMSG_ERROR) {
+                    more = FALSE;
+                    break;
+                }
+                char *end = at + h->nlmsg_len;
+                struct inet_diag_msg *d = (struct inet_diag_msg *)(at + NLMSG_HDRLEN);
+                at += NLMSG_ALIGN(h->nlmsg_len);
+                if (h->nlmsg_type != SOCK_DIAG_BY_FAMILY || (char *)(d + 1) > end || n >= max)
+                    continue;
+                guint64 rx = 0, tx = 0;
+                for (char *a = (char *)d + NLMSG_ALIGN(sizeof *d); a + sizeof(struct rtattr) <= end;) {
+                    struct rtattr *r = (struct rtattr *)a;
+                    size_t whole = r->rta_len, head = RTA_LENGTH(0);
+                    if (whole < sizeof *r || a + whole > end)
+                        break;
+                    if (r->rta_type == INET_DIAG_INFO && whole - head >= offsetof(struct tcp_info, tcpi_bytes_received) + sizeof(guint64)) {
+                        struct tcp_info info;
+                        memset(&info, 0, sizeof info);
+                        memcpy(&info, a + head, MIN(whole - head, sizeof info));
+                        rx = info.tcpi_bytes_received;
+                        tx = info.tcpi_bytes_acked;
+                    }
+                    a += RTA_ALIGN(whole);
+                }
+                const guchar *src = (const guchar *)d->id.idiag_src;
+                int family = d->idiag_family, net = -1;
+                if (family == AF_INET6 && !memcmp(src, mapped, sizeof mapped)) {
+                    src += sizeof mapped;
+                    family = AF_INET;
+                }
+                for (int i = 0; i < n_if && net < 0; i++)
+                    if (ifs[i].family == family && !memcmp(ifs[i].addr, src, family == AF_INET ? 4 : 16))
+                        net = ifs[i].net;
+                if (net < 0)
+                    continue;
+                out[n].inode = d->idiag_inode;
+                out[n].rx = rx;
+                out[n].tx = tx;
+                out[n++].net = net;
+            }
+        }
+    }
+    close(fd);
+    return n;
+}
+
+static void collect_uses(Model *m, const Config *c, gint64 now, unsigned focus)
+{
+    gboolean gpu = (focus & FOCUS(K_GPU)) && m->n_gpu, disk = (focus & FOCUS(K_DISK)) && m->n_disk;
+    gboolean net = (focus & FOCUS(K_NET)) && m->n_net, bat = (focus & FOCUS(K_BAT)) && m->n_bat;
+    int n = c->dev_top_n;
+    if (!n || !(gpu || disk || net || bat)) { /* their cards closed: forget the processes */
+        if (m->t_use || use_prev)
+            uses_forget(m);
+        return;
+    }
+    double dt = fixed_dt > 0 ? fixed_dt : m->t_use ? (double)(now - m->t_use) / USEC : 0;
+    if (m->t_use && dt < 0.5 && fixed_dt <= 0)
+        return;
+    m->t_use = now;
+    if (due(&t_video, c->details_every_s, now)) /* a process may have begun to decode since */
+        g_clear_pointer(&video_known, g_hash_table_destroy);
+
+    char slot[MAX_GPUS][24]; /* where each card sits: the driver names the card of an open door by it */
+    for (int g = 0; g < m->n_gpu; g++) {
+        slot[g][0] = '\0';
+        const char *at = gpu && slurp(P("/sys/class/drm/%s/device/uevent", m->gpu[g].id)) > 0 ? strstr(buf, "PCI_SLOT_NAME=") : NULL;
+        if (at) {
+            g_strlcpy(slot[g], at + strlen("PCI_SLOT_NAME="), sizeof slot[g]);
+            g_strdelimit(slot[g], "\n", '\0');
+        }
+    }
+
+    GArray *all = g_array_new(FALSE, TRUE, sizeof(Cand));
+    GHashTable *seen = g_hash_table_new_full(NULL, NULL, NULL, g_free);
+    GHashTable *owner = g_hash_table_new(NULL, NULL); /* a connection's number -> whose it is (place in `all`, from 1) */
+    long hz = sysconf(_SC_CLK_TCK);
+    DIR *dir = opendir(P("/proc"));
+    struct dirent *e;
+    while (dir && (e = readdir(dir))) {
+        if (!g_ascii_isdigit(e->d_name[0]) || slurp(P("/proc/%s/stat", e->d_name)) <= 0)
+            continue;
+        char *open = strchr(buf, '('), *close = strrchr(buf, ')');
+        unsigned long long utime = 0, stime = 0;
+        if (!open || !close || close < open ||
+            sscanf(close + 1, " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu", &utime, &stime) != 2)
+            continue;
+        Cand p;
+        memset(&p, 0, sizeof p);
+        p.pid = atoi(e->d_name);
+        *close = '\0';
+        g_strlcpy(p.name, open + 1, sizeof p.name);
+        p.ticks = utime + stime;
+        const Before *b = use_prev && dt > 0 ? g_hash_table_lookup(use_prev, GINT_TO_POINTER(p.pid)) : NULL;
+        if (b)
+            p.cpu = 100.0 * (double)(p.ticks - MIN(p.ticks, b->ticks)) / (double)hz / dt;
+        if (disk && slurp(P("/proc/%s/io", e->d_name)) > 0) {
+            const char *r = strstr(buf, "\nread_bytes:"), *w = strstr(buf, "\nwrite_bytes:");
+            if (r && w) {
+                p.io = TRUE;
+                p.rd_b = g_ascii_strtoull(r + strlen("\nread_bytes:"), NULL, 10);
+                p.wr_b = g_ascii_strtoull(w + strlen("\nwrite_bytes:"), NULL, 10);
+                if (b && b->io) {
+                    p.rd = (double)(p.rd_b - MIN(p.rd_b, b->rd_b)) / dt;
+                    p.wr = (double)(p.wr_b - MIN(p.wr_b, b->wr_b)) / dt;
+                }
+            }
+        }
+        if (gpu || net) {
+            guint ids[32];
+            int n_ids = 0, looked = 0;
+            DIR *fds = opendir(P("/proc/%s/fd", e->d_name));
+            struct dirent *f;
+            while (fds && looked < USE_FDS && (f = readdir(fds))) {
+                char target[64];
+                if (f->d_name[0] == '.')
+                    continue;
+                ssize_t len = readlink(P("/proc/%s/fd/%s", e->d_name, f->d_name), target, sizeof target - 1);
+                if (len <= 0)
+                    continue;
+                target[len] = '\0';
+                looked++;
+                if (gpu && g_str_has_prefix(target, "/dev/dri/")) {
+                    use_drm(&p, m, slot, e->d_name, f->d_name, ids, &n_ids);
+                } else if (net && g_str_has_prefix(target, "socket:[")) {
+                    gpointer key = GSIZE_TO_POINTER((gsize)g_ascii_strtoull(target + strlen("socket:["), NULL, 10));
+                    if (!g_hash_table_contains(owner, key))
+                        g_hash_table_insert(owner, key, GINT_TO_POINTER((int)all->len + 1));
+                }
+            }
+            if (fds)
+                closedir(fds);
+        }
+        Before *keep = g_new0(Before, 1);
+        keep->ticks = p.ticks;
+        keep->io = p.io;
+        keep->rd_b = p.rd_b;
+        keep->wr_b = p.wr_b;
+        for (int g = 0; g < m->n_gpu; g++) {
+            if (p.timed[g] && b && b->timed[g])
+                p.gpu_pct[g] = 100.0 * (double)(p.gpu_ns[g] - MIN(p.gpu_ns[g], b->gpu_ns[g])) / (dt * 1e9);
+            keep->timed[g] = p.timed[g];
+            keep->gpu_ns[g] = p.gpu_ns[g];
+        }
+        g_hash_table_insert(seen, GINT_TO_POINTER(p.pid), keep);
+        g_array_append_val(all, p);
+    }
+    if (dir)
+        closedir(dir);
+    if (use_prev)
+        g_hash_table_destroy(use_prev);
+    use_prev = seen;
+    Cand *list = (Cand *)(void *)all->data;
+    int count = (int)all->len;
+    double score[MAX_TOP];
+
+    /* graphics */
+    for (int g = 0; g < m->n_gpu; g++) {
+        Gpu *card = &m->gpu[g];
+        gboolean timed = FALSE;
+        memset(card->top, 0, sizeof card->top);
+        memset(score, 0, sizeof score);
+        for (int i = 0; i < count; i++)
+            timed |= list[i].on_gpu[g] && list[i].timed[g];
+        for (int i = 0; i < count && gpu && !card->asleep; i++) {
+            const Cand *p = &list[i];
+            if (!p->on_gpu[g])
+                continue;
+            if (timed) {
+                if (p->gpu_pct[g] >= 0.05)
+                    use_put(card->top, score, n, p, p->gpu_pct[g], (double)p->gpu_mem[g], decodes_video(p->pid), p->gpu_pct[g]);
+            } else {
+                gboolean video = p->cpu > 0 && decodes_video(p->pid);
+                if (video || p->gpu_mem[g])
+                    use_put(card->top, score, n, p, -1, (double)p->gpu_mem[g], video, (video ? 1e15 + p->cpu * 1e12 : 0) + (double)p->gpu_mem[g]);
+            }
+        }
+        card->top_timed = timed;
+        card->n_top = use_count(card->top, n);
+    }
+
+    /* disks: the busiest readers and writers, each on the disks its open files are on */
+    int busy[USE_IO_CANDS], n_busy = 0, system_disk = -1;
+    char *mounted = NULL;
+    if (disk && g_file_get_contents(P("/proc/self/mountinfo"), &mounted, NULL, NULL))
+        for (const char *line = mounted; line && *line && system_disk < 0;) {
+            char at[8] = "";
+            if (sscanf(line, "%*d %*d %*s %*s %7s", at) == 1 && !strcmp(at, "/"))
+                system_disk = mount_disk(m, mounted, atoi(line));
+            line = strchr(line, '\n');
+            if (line)
+                line++;
+        }
+    g_free(mounted);
+    for (int i = 0; i < count && disk; i++) {
+        double io = list[i].rd + list[i].wr;
+        if (io <= 0)
+            continue;
+        int at = n_busy;
+        while (at > 0 && list[busy[at - 1]].rd + list[busy[at - 1]].wr < io)
+            at--;
+        if (at >= USE_IO_CANDS)
+            continue;
+        if (n_busy < USE_IO_CANDS)
+            n_busy++;
+        memmove(&busy[at + 1], &busy[at], sizeof(int) * (size_t)(n_busy - 1 - at));
+        busy[at] = i;
+    }
+    for (int j = 0; j < n_busy; j++) {
+        use_files(m, &list[busy[j]]);
+        if (!list[busy[j]].disks && system_disk >= 0) /* no file is open any more: what it wrote went to the system's disk */
+            list[busy[j]].disks = 1u << system_disk;
+    }
+    for (int d = 0; d < m->n_disk; d++) {
+        memset(m->disk[d].top, 0, sizeof m->disk[d].top);
+        memset(score, 0, sizeof score);
+        for (int j = 0; j < n_busy; j++)
+            if (list[busy[j]].disks & (1u << d))
+                use_put(m->disk[d].top, score, n, &list[busy[j]], list[busy[j]].rd, list[busy[j]].wr, FALSE,
+                        list[busy[j]].rd + list[busy[j]].wr);
+        m->disk[d].n_top = use_count(m->disk[d].top, n);
+    }
+
+    /* networks */
+    if (net) {
+        static Sock socks[USE_SOCKS];
+        int n_socks = tcp_socks(m, socks, USE_SOCKS), in_use = -1;
+        for (int j = m->n_net - 1; j >= 0; j--)
+            if (m->net[j].up && !m->net[j].software)
+                in_use = j;
+        GHashTable *counts = g_hash_table_new_full(NULL, NULL, NULL, g_free);
+        for (int i = 0; i < n_socks; i++) {
+            gpointer key = GSIZE_TO_POINTER((gsize)socks[i].inode);
+            const guint64 *was = sock_prev ? g_hash_table_lookup(sock_prev, key) : NULL;
+            int whose = GPOINTER_TO_INT(g_hash_table_lookup(owner, key)), over = socks[i].net;
+            guint64 *keep = g_new(guint64, 2);
+            keep[0] = socks[i].rx;
+            keep[1] = socks[i].tx;
+            g_hash_table_insert(counts, key, keep);
+            if (over >= 0 && m->net[over].software) /* a VPN is no hardware: its bytes go over the network in use */
+                over = in_use;
+            if (!sock_prev || !whose || over < 0 || dt <= 0)
+                continue;
+            /* a connection that was not there before was opened since: all its bytes are new */
+            list[whose - 1].rx[over] += (double)(socks[i].rx - MIN(socks[i].rx, was ? was[0] : 0)) / dt;
+            list[whose - 1].tx[over] += (double)(socks[i].tx - MIN(socks[i].tx, was ? was[1] : 0)) / dt;
+        }
+        if (sock_prev)
+            g_hash_table_destroy(sock_prev);
+        sock_prev = counts;
+    }
+    for (int j = 0; j < m->n_net; j++) {
+        memset(m->net[j].top, 0, sizeof m->net[j].top);
+        memset(score, 0, sizeof score);
+        for (int i = 0; i < count && net; i++)
+            if (list[i].rx[j] + list[i].tx[j] > 0)
+                use_put(m->net[j].top, score, n, &list[i], list[i].rx[j], list[i].tx[j], FALSE, list[i].rx[j] + list[i].tx[j]);
+        m->net[j].n_top = use_count(m->net[j].top, n);
+    }
+
+    /* the battery, while it is what the computer runs on */
+    double watts = 0, work = 0;
+    memset(m->top_bat, 0, sizeof m->top_bat);
+    memset(score, 0, sizeof score);
+    for (int i = 0; i < m->n_bat && bat; i++)
+        if (!strcmp(m->bat[i].status, "Discharging"))
+            watts += m->bat[i].watts;
+    for (int i = 0; i < count; i++)
+        work += list[i].cpu;
+    for (int i = 0; i < count && watts > 0 && work > 0; i++)
+        if (list[i].cpu > 0)
+            use_put(m->top_bat, score, n, &list[i], MAX(watts - c->bat_idle_watts, 0) * list[i].cpu / work, list[i].cpu, FALSE, list[i].cpu);
+    m->n_top_bat = use_count(m->top_bat, n);
+
+    g_hash_table_destroy(owner);
+    g_array_free(all, TRUE);
 }
 
 /* ------------------------------------------------------------------ all of it */
@@ -2762,6 +3362,7 @@ void collect(Model *m, const Config *c, CollectMode mode, unsigned focus)
     }
     if (top)
         collect_top(m, c, now);
+    collect_uses(m, c, now, focus);
 #undef OPEN
     post(m);
     collect_merge(m, c); /* without a worker thread the job has run by now */
@@ -2837,6 +3438,9 @@ static void dump_sound(const Sound *s, GString *o)
             const SndStream *t = side ? &s->rec[i] : &s->play[i];
             g_string_append_printf(o, "sound.%s.%d=%s|%s|%d|%s\n", side ? "recording" : "playing", i, t->app, t->media, t->volume,
                                    t->paused ? "paused" : "playing");
+            if (t->proc[0])
+                g_string_append_printf(o, "sound.%s.%d.process=%s|%s\n", side ? "recording" : "playing", i, t->proc,
+                                       t->bluetooth ? "bluetooth" : "");
         }
 }
 
@@ -2934,4 +3538,19 @@ void model_dump(const Model *m, const Config *c, GString *o)
     for (int i = 0; i < m->n_top; i++)
         if (m->top_mem[i].pid)
             g_string_append_printf(o, "top.memory%d=%s %" G_GUINT64_FORMAT "\n", i, m->top_mem[i].name, m->top_mem[i].rss);
+    /* the processes that use a device most: name|what the device counts for it */
+    for (int j = 0; j < m->n_gpu; j++)
+        for (int i = 0; i < m->gpu[j].n_top; i++)
+            g_string_append_printf(o, "gpu.%s.top%d=%s|%.1f|%.0f|%s\n", m->gpu[j].id, i, m->gpu[j].top[i].name, m->gpu[j].top[i].a,
+                                   m->gpu[j].top[i].b, m->gpu[j].top[i].mark ? "video" : "");
+    for (int j = 0; j < m->n_disk; j++)
+        for (int i = 0; i < m->disk[j].n_top; i++)
+            g_string_append_printf(o, "disk.%s.top%d=%s|%.0f|%.0f\n", m->disk[j].id, i, m->disk[j].top[i].name, m->disk[j].top[i].a,
+                                   m->disk[j].top[i].b);
+    for (int j = 0; j < m->n_net; j++)
+        for (int i = 0; i < m->net[j].n_top; i++)
+            g_string_append_printf(o, "network.%s.top%d=%s|%.0f|%.0f\n", m->net[j].id, i, m->net[j].top[i].name, m->net[j].top[i].a,
+                                   m->net[j].top[i].b);
+    for (int i = 0; i < m->n_top_bat; i++)
+        g_string_append_printf(o, "battery.top%d=%s|%.2f\n", i, m->top_bat[i].name, m->top_bat[i].a);
 }

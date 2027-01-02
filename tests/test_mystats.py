@@ -630,3 +630,81 @@ class SettingsWindowTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UsesTest(Machine):
+    """The processes that use a device most, under TOP PROCESSES on its card."""
+
+    def test_who_uses_the_graphics_card_by_its_time_on_it(self):
+        self.machine()
+        d = self.dump()
+        # the player's two doors are one program of the card's: 0.3 s of the card in 2 s
+        self.assertEqual(d["gpu.card0.top0"], f"player|15.0|{2048 * 1024}|video")
+        self.assertEqual(d["gpu.card0.top1"], f"painter|5.0|{4096 * 1024}|")
+        self.assertNotIn("gpu.card0.top2", d)
+
+    def test_a_driver_that_counts_no_time_lists_who_decodes_video_first(self):
+        self.machine(first={"gpu_untimed": True})
+        d = self.dump()
+        self.assertEqual(d["gpu.card0.top0"], f"player|-1.0|{2048 * 1024}|video")
+        self.assertEqual(d["gpu.card0.top1"], f"painter|-1.0|{4096 * 1024}|")
+
+    def test_a_card_that_sleeps_lists_nobody(self):
+        self.machine(first={"gpu_asleep": True})
+        self.assertNotIn("gpu.card0.top0", self.dump())
+
+    def test_who_reads_and_writes_each_disk(self):
+        self.machine()
+        d = self.dump()
+        self.assertEqual(d["disk.sdb.top0"], f"copier|{MB}|{2 * MB}")
+        self.assertEqual(d["disk.sda.top0"], f"indexer|0|{MB // 2}")
+        self.assertNotIn("disk.sda.top1", d)
+
+    def test_a_process_with_no_file_on_a_disk_shown_counts_for_the_system_disk(self):
+        self.machine(first={"usb_disk": False})
+        d = self.dump()
+        self.assertEqual(d["disk.sda.top0"], f"copier|{MB}|{2 * MB}")
+        self.assertEqual(d["disk.sda.top1"], f"indexer|0|{MB // 2}")
+
+    def test_who_uses_the_network_and_a_vpn_counts_for_the_network_in_use(self):
+        self.machine()
+        d = self.dump()
+        self.assertEqual(d["network.eth0.top0"], f"fetcher|{MB + MB // 2}|{MB // 4}")
+        self.assertNotIn("network.tun0.top0", d)
+
+    def test_what_drains_the_battery(self):
+        self.machine()
+        self.set(battery={"idle_watts": "4"})
+        d = self.dump()
+        # 10 W drawn, 4 of them by the idle computer: 6 W shared by the processor time of the worker (100 ticks) and the player (40)
+        self.assertEqual(d["battery.top0"], f"worker|{6 * 100 / 140:.2f}")
+        self.assertEqual(d["battery.top1"], f"player|{6 * 40 / 140:.2f}")
+        self.assertNotIn("battery.top2", d)
+
+    def test_how_many_are_listed_is_a_setting(self):
+        self.machine()
+        self.set(popup={"device_processes": "1"})
+        d = self.dump()
+        self.assertIn("gpu.card0.top0", d)
+        self.assertNotIn("gpu.card0.top1", d)
+        self.set(popup={"device_processes": "0"})
+        d = self.dump()
+        for key in ("gpu.card0.top0", "disk.sda.top0", "network.eth0.top0", "battery.top0"):
+            self.assertNotIn(key, d)
+
+    def test_the_processes_that_play_and_record(self):
+        self.machine()
+        d = self.dump()
+        self.assertEqual(d["sound.playing.0.process"], "fakeplayer|bluetooth")
+        self.assertEqual(d["sound.playing.1.process"], "browser|")
+        self.assertEqual(d["sound.recording.0.process"], "fakecall|")
+
+    def test_the_cards_with_their_processes_fit_under_the_panel(self):
+        self.machine()
+        for kind in ("gpu", "disk", "network", "battery", "sound", "bluetooth"):
+            png = os.path.join(self.tmp.name, kind + ".png")
+            self.run_cli("--render-popup", kind, png)
+            with open(png, "rb") as f:
+                width, height = struct.unpack(">II", f.read(24)[16:24])
+            self.assertLessEqual(height, 743 + 20, kind)  # the picture has 10 px around the card
+            self.assertGreater(width, 300, kind)

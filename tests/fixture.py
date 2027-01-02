@@ -94,7 +94,7 @@ def peripherals(root, camera_on, caps_on, usb_stick):
 
 
 def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, bluetooth_off=False, patches_off=False, sound_off=False, sound_muted=False,
-          peripherals_off=False, camera_on=False, caps_on=False, usb_stick=False, gpu_untimed=False, helpers=False):
+          peripherals_off=False, camera_on=False, caps_on=False, usb_stick=False, gpu_untimed=False, helpers=False, scripts=False):
     # what the Bluetooth service tells of the radio and its devices
     write(root, "/bluez.ini", '[hci0]\nname=fake-laptop\naddress=AA:BB:CC:00:00:01\nversion=6\npairable=true\n\n[buds]\nadapter=hci0\nname=Fake Buds\naddress=11:22:33:44:55:66\nclass=0x240418\nicon=audio-headphones\nconnected=true\npaired=true\ntrusted=true\nbattery=80\nuuids=0000110b-0000-1000-8000-00805f9b34fb;0000110e-0000-1000-8000-00805f9b34fb;0000111e-0000-1000-8000-00805f9b34fb;00001200-0000-1000-8000-00805f9b34fb\ncodec=255\nconfiguration=d70000002400\nstate=active\nvolume=100\ntrack=Song · Artist\n\n[keys]\nadapter=hci0\nname=Fake Keys\naddress=11:22:33:44:55:77\nclass=0x000540\npaired=true\nuuids=00001124-0000-1000-8000-00805f9b34fb\n\n[band]\nadapter=hci0\nname=Fake Band\naddress=11:22:33:44:55:88\nappearance=0x00C1\nlow_energy=true\nconnected=true\npaired=true\nsignal=-60\nuuids=0000180d-0000-1000-8000-00805f9b34fb;0000180f-0000-1000-8000-00805f9b34fb;6e400001-b5a3-f393-e0a9-e50e24dcca9e\n\n[boom]\nadapter=hci0\nname=Fake Boom\naddress=11:22:33:44:55:99\nclass=0x240414\nconnected=true\npaired=true\nuuids=0000110b-0000-1000-8000-00805f9b34fb\ncodec=0\nconfiguration=21150235\nstate=idle\n\n[stranger]\nadapter=hci0\nname=Somebody Else\naddress=11:22:33:44:55:AA\nclass=0x5a020c\n')
     # what the card accelerates, as the helper keeps it
@@ -307,8 +307,8 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
         peripherals(root, camera_on, caps_on, usb_stick)
 
     # the processes that use the devices
-    def process(pid, name, ticks=0, files=None, io=None, maps=None, cmdline=None):
-        write(root, f"/proc/{pid}/stat", f"{pid} ({name}) S 1 1 1 0 -1 0 0 0 0 0 {ticks} 0 0 0 20 0 1 0 100 1000000 0 "
+    def process(pid, name, ticks=0, files=None, io=None, maps=None, cmdline=None, parent=1):
+        write(root, f"/proc/{pid}/stat", f"{pid} ({name}) S {parent} 1 1 0 -1 0 0 0 0 0 {ticks} 0 0 0 20 0 1 0 100 1000000 0 "
                                          "18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0")
         for fd, (target, info) in (files or {}).items():
             link(root, f"/proc/{pid}/fd/{fd}", target)
@@ -337,6 +337,11 @@ def build(root, later=False, usb_disk=True, wifi_link=False, gpu_asleep=False, b
         process(4311, "RDD Process", ticks=10 + 10 * step, files={5: ("/dev/dri/renderD128", door(10, 512, 10**9 + 10**8 * step))},
                 maps="7f0000000000-7f0000001000 r-xp 00000000 08:01 1 /usr/lib/dri/radeonsi_drv_video.so",
                 cmdline="/opt/fox/firefox\0-contentproc\0-rdd")
+    if scripts:  # a python that runs a module, its worker started with -c, and a shell that tells nothing, in a project's folder
+        process(4320, "python3", ticks=300 + 300 * step, cmdline="/usr/bin/python3\0-m\0mediasync")
+        process(4321, "python3", ticks=100 + 200 * step, cmdline="/usr/bin/python3\0-c\0from multiprocessing import main", parent=4320)
+        process(4322, "bash", ticks=50 + 50 * step, cmdline="bash\0-c\0make")
+        link(root, "/proc/4322/cwd", "/home/u/Projects/thing")
     # a copier on the USB disk (reads 1 MB/s, writes 2 MB/s) and an indexer on the disk inside (writes 0.5 MB/s)
     process(4302, "copier", files={3: ("/mnt/data/big.bin", "mnt_id:\t33\n")}, io=(MB + 2 * MB * step, 4 * MB * step))
     process(4303, "indexer", files={4: ("/home/u/index.db", "mnt_id:\t30\n")}, io=(0, MB * step))

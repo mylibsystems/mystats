@@ -1185,11 +1185,14 @@ static void card_disk(Card *k, const Model *m, int i)
             c_bar(k, mt->path, v, pct / 100, level(c, pct, c->accent));
         }
     }
-    if (MIN(d->n_top, k->top_rows) > 0) { /* who reads and writes it now */
+    if (MIN(d->n_top, k->top_rows) > 0) { /* who has read and written it most since the card opened; its speed now beside it */
+        char now[48];
         c_section(k, "TOP PROCESSES");
         for (int j = 0; j < MIN(d->n_top, k->top_rows); j++) {
-            fmt_rate(v, sizeof v, d->top[j].a + d->top[j].b, c, FALSE);
-            c_row(k, d->top[j].name, v, NULL, NULL);
+            fmt_bytes(a, sizeof a, d->top[j].b, c->byte_base);
+            fmt_rate(now, sizeof now, d->top[j].a, c, FALSE);
+            g_snprintf(v, sizeof v, "%s · %s", now, a);
+            c_row(k, d->top[j].name, d->top[j].a > 0 ? v : a, NULL, NULL);
         }
     }
 }

@@ -1330,6 +1330,8 @@ static void top_insert(Proc *top, int n, const Proc *p, gboolean by_cpu)
     }
 }
 
+static void program_name(const char *pid, char *name, gsize n);
+
 /* The busiest and the largest processes. Only while a popup is open. */
 static void collect_top(Model *m, const Config *c, gint64 now)
 {
@@ -1372,6 +1374,14 @@ static void collect_top(Model *m, const Config *c, gint64 now)
     if (m->proc_prev)
         g_hash_table_destroy(m->proc_prev);
     m->proc_prev = seen;
+    for (int i = 0; i < n; i++) { /* told as on the devices' cards: a python is what it runs */
+        char pid[16];
+        for (Proc *p = &cpu[i]; p; p = p == &cpu[i] ? &mem[i] : NULL)
+            if (p->pid) {
+                g_snprintf(pid, sizeof pid, "%d", p->pid);
+                program_name(pid, p->name, sizeof p->name);
+            }
+    }
     memcpy(m->top_cpu, cpu, sizeof cpu);
     memcpy(m->top_mem, mem, sizeof mem);
     m->n_top = n;
@@ -1434,7 +1444,8 @@ typedef struct {
     guint64 pass; /* the reading its rate is of */
 } NetTotal;
 static GHashTable *net_totals; /* "<network>/<program>" -> NetTotal */
-static guint64 use_pass;
+static GHashTable *disk_totals; /* "<disk>/<program>" -> NetTotal: net is the disk, rx what it read, tx what it wrote */
+static guint64 use_pass, disk_pass;
 static gint64 t_video;
 
 static void uses_forget(Model *m)
@@ -1451,6 +1462,7 @@ static void uses_forget(Model *m)
     g_clear_pointer(&sock_prev, g_hash_table_destroy);
     g_clear_pointer(&video_known, g_hash_table_destroy);
     g_clear_pointer(&net_totals, g_hash_table_destroy);
+    g_clear_pointer(&disk_totals, g_hash_table_destroy);
 }
 
 /* The largest first; a list holds `n` at most. */
@@ -1758,7 +1770,91 @@ static int tcp_socks(const Model *m, Sock *out, int max)
 /* The program a process is of. A helper that named itself (a browser's "RDD Process", "Web Content", "Socket
  * Process") goes by the program it was started as: its name is neither that command nor the script it runs.
  * A name the kernel cut at 15 letters is told in full. */
+/* What an interpreter runs: "python -m mystocks.dashboard" is mystocks.dashboard, "python3 scan.py" is scan.py.
+ * 0: the process is no interpreter; 1: one that tells nothing (-c, a bare shell); 2: told in `out`. */
+static int runs_what(const char *pid, char *out, gsize n)
+{
+    static const char *const known[] = {"bash", "sh", "dash", "zsh", "node", "perl", "ruby", "java", NULL};
+    static const char *const valued[] = {"-rcfile", "--rcfile", "--init-file", "-cp", "-classpath", "--class-path",
+                                         "-W", "-X", "-O", "-r", "--require", NULL}; /* options followed by their value */
+    int len = slurp(P("/proc/%s/cmdline", pid));
+    if (len <= 0)
+        return 0;
+    const char *end = buf + len, *arg = buf, *base = strrchr(buf, '/');
+    base = base ? base + 1 : buf;
+    base += *base == '-';
+    gboolean is = !strncmp(base, "python", 6);
+    for (int i = 0; known[i]; i++)
+        is |= !strcmp(base, known[i]);
+    if (!is)
+        return 0;
+    for (arg += strlen(arg) + 1; arg < end; arg += strlen(arg) + 1) {
+        gboolean value = FALSE;
+        if (!strcmp(arg, "-m") || !strcmp(arg, "-jar")) { /* the module, the archive */
+            arg += strlen(arg) + 1;
+            break;
+        }
+        if (!strcmp(arg, "-c") || !strcmp(arg, "-e") || !strcmp(arg, "-"))
+            return 1;
+        for (int i = 0; valued[i]; i++)
+            value |= !strcmp(arg, valued[i]);
+        if (value)
+            arg += strlen(arg) + 1;
+        else if (*arg != '-')
+            break; /* the script */
+    }
+    if (arg >= end)
+        return 1;
+    base = strrchr(arg, '/');
+    g_strlcpy(out, base ? base + 1 : arg, n);
+    return out[0] ? 2 : 1;
+}
+
+/* "python" and "bash" are many things: such a process goes by what it runs; one that tells nothing (a worker started
+ * with -c) by what the process that started it runs; else its folder is told beside its name. */
+static void runs_name(const char *pid, char *name, gsize n)
+{
+    char what[64] = "", at[16];
+    int kind = runs_what(pid, what, sizeof what);
+    if (!kind)
+        return;
+    g_strlcpy(at, pid, sizeof at);
+    for (int up = 0; kind == 1 && up < 4; up++) {
+        int parent = 0;
+        if (slurp(P("/proc/%s/stat", at)) <= 0)
+            break;
+        const char *close = strrchr(buf, ')');
+        if (!close || sscanf(close + 1, " %*c %d", &parent) != 1 || parent <= 1)
+            break;
+        g_snprintf(at, sizeof at, "%d", parent);
+        kind = runs_what(at, what, sizeof what);
+    }
+    if (kind == 2) {
+        g_strlcpy(name, what, n);
+    } else {
+        char *folder = g_file_read_link(P("/proc/%s/cwd", pid), NULL), both[96];
+        const char *last = folder ? strrchr(folder, '/') : NULL;
+        if (last && last[1] && strcmp(folder, g_get_home_dir())) {
+            g_snprintf(both, sizeof both, "%s · %s", name, last + 1);
+            g_strlcpy(name, both, n);
+        }
+        g_free(folder);
+    }
+    const char *bad;
+    if (!g_utf8_validate(name, -1, &bad)) /* cut inside a letter */
+        *(char *)bad = '\0';
+}
+
+static void program_name0(const char *pid, char *name, gsize n);
+
 static void program_name(const char *pid, char *name, gsize n)
+{
+    program_name0(pid, name, n);
+    if (name[0])
+        runs_name(pid, name, n);
+}
+
+static void program_name0(const char *pid, char *name, gsize n)
 {
     int len = slurp(P("/proc/%s/cmdline", pid));
     gsize have = strlen(name);
@@ -2058,12 +2154,50 @@ static void collect_uses(Model *m, const Config *c, gint64 now, unsigned focus)
             if (card->top[i].mark)
                 what_plays(m, playing, card->top[i].name, card->top[i].note, sizeof card->top[i].note);
     }
+    /* disks: as the networks, by what each program has read and written while the card is open, so the list holds still */
+    if (!disk)
+        g_clear_pointer(&disk_totals, g_hash_table_destroy);
+    if (disk) {
+        disk_pass++;
+        if (!disk_totals)
+            disk_totals = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+        for (int i = 0; i < count; i++)
+            for (int d = 0; d < m->n_disk; d++) {
+                const Cand *p = &list[i];
+                char key[48];
+                if (p->gone || !(p->disks & (1u << d)) || p->rd + p->wr <= 0)
+                    continue;
+                g_snprintf(key, sizeof key, "%d/%s", d, p->name);
+                NetTotal *t = g_hash_table_lookup(disk_totals, key);
+                if (!t) {
+                    t = g_new0(NetTotal, 1);
+                    t->net = d;
+                    g_strlcpy(t->name, p->name, sizeof t->name);
+                    g_hash_table_insert(disk_totals, g_strdup(key), t);
+                }
+                t->pid = p->pid;
+                t->rx += p->rd * dt;
+                t->tx += p->wr * dt;
+                t->rate = p->rd + p->wr;
+                t->pass = disk_pass;
+            }
+    }
     for (int d = 0; d < m->n_disk; d++) {
         memset(m->disk[d].top, 0, sizeof m->disk[d].top);
         memset(score, 0, sizeof score);
-        for (int i = 0; i < count && disk; i++)
-            if (!list[i].gone && (list[i].disks & (1u << d)) && list[i].rd + list[i].wr > 0)
-                use_put(m->disk[d].top, score, n, &list[i], list[i].rd, list[i].wr, FALSE, list[i].rd + list[i].wr);
+        GHashTableIter it;
+        gpointer value;
+        if (disk && disk_totals)
+            g_hash_table_iter_init(&it, disk_totals);
+        while (disk && disk_totals && g_hash_table_iter_next(&it, NULL, &value)) {
+            const NetTotal *t = value;
+            static Cand who;
+            if (t->net != d || t->rx + t->tx <= 0)
+                continue;
+            who.pid = t->pid;
+            g_strlcpy(who.name, t->name, sizeof who.name);
+            use_put(m->disk[d].top, score, n, &who, t->pass == disk_pass ? t->rate : 0, t->rx + t->tx, FALSE, t->rx + t->tx);
+        }
         m->disk[d].n_top = use_count(m->disk[d].top, n);
     }
     /* networks: each program's total grows with what it sends and receives, so the list holds still */
@@ -2588,8 +2722,6 @@ static void tech_display(Facts *t, const char *out, const char *name, gboolean r
         return;
     if (mm_w && mode_w)
         fact(t, S, "Density", 0, "%.0f ppi", mode_w / (mm_w / 25.4));
-    if (e[17])
-        fact(t, S, "Made", 0, "%d", 1990 + e[17]);
     if (lo && hi)
         fact(t, S, "Refresh range", 0, "%d – %d Hz", lo, hi);
     static const signed char bits[] = {0, 6, 8, 10, 12, 14, 16, 0};

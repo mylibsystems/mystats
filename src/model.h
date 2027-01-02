@@ -129,7 +129,7 @@ typedef struct {
     int n_mounts;
     SmartInfo smart;
     Hist h_read, h_write;
-    Use top[MAX_TOP]; /* a: bytes a second read, b: written */
+    Use top[MAX_TOP]; /* a: bytes a second now, read and written; b: bytes in all since the card opened */
     int n_top;
 } Disk;
 

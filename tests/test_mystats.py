@@ -94,7 +94,8 @@ class CollectTest(Machine):
         self.assertEqual(d["gpu.card0.tech.DISPLAY LVDS-1.Name"], "Chi Mei panel")
         self.assertEqual(d["gpu.card0.tech.DISPLAY LVDS-1.Size"], "15.5″, 34 × 19 cm")
         self.assertEqual(d["gpu.card0.tech.DISPLAY LVDS-1.Brightness"], "30 %")
-        self.assertEqual((d["gpu.card0.tech.DISPLAY LVDS-1.Density"], d["gpu.card0.tech.DISPLAY LVDS-1.Made"]), ("101 ppi", "2011"))
+        self.assertEqual(d["gpu.card0.tech.DISPLAY LVDS-1.Density"], "101 ppi")
+        self.assertNotIn("gpu.card0.tech.DISPLAY LVDS-1.Made", d)  # the year it was made helps nobody: the room is the processes'
         self.assertEqual(d["gpu.card0.tech.DISPLAY LVDS-1.Signal"], "Digital, 6-bit colour")
         self.assertNotIn("gpu.card0.tech.DISPLAY HDMI-A-1.Picture", d)
         # a disk: how fast it spins and talks, its firmware, and the USB box it sits in by the box's own name
@@ -667,15 +668,16 @@ class UsesTest(Machine):
     def test_who_reads_and_writes_each_disk(self):
         self.machine()
         d = self.dump()
-        self.assertEqual(d["disk.sdb.top0"], f"copier|{MB}|{2 * MB}")
-        self.assertEqual(d["disk.sda.top0"], f"indexer|0|{MB // 2}")
+        # its speed now, read and written, and all it has read and written since the card opened (two seconds)
+        self.assertEqual(d["disk.sdb.top0"], f"copier|{3 * MB}|{6 * MB}")
+        self.assertEqual(d["disk.sda.top0"], f"indexer|{MB // 2}|{MB}")
         self.assertNotIn("disk.sda.top1", d)
 
     def test_a_process_with_no_file_on_a_disk_shown_counts_for_the_system_disk(self):
         self.machine(first={"usb_disk": False})
         d = self.dump()
-        self.assertEqual(d["disk.sda.top0"], f"copier|{MB}|{2 * MB}")
-        self.assertEqual(d["disk.sda.top1"], f"indexer|0|{MB // 2}")
+        self.assertEqual(d["disk.sda.top0"], f"copier|{3 * MB}|{6 * MB}")
+        self.assertEqual(d["disk.sda.top1"], f"indexer|{MB // 2}|{MB}")
 
     def test_who_uses_the_network_and_a_vpn_counts_for_the_network_in_use(self):
         self.machine()
@@ -683,6 +685,15 @@ class UsesTest(Machine):
         # its speed now both ways, and all its connections have carried: 6500 bytes at the first reading, then 3.5 MB more
         self.assertEqual(d["network.eth0.top0"], f"fetcher|{MB + MB // 2 + MB // 4}|{6500 + 3 * MB + MB // 2}")
         self.assertNotIn("network.tun0.top0", d)
+
+    def test_a_python_or_a_shell_goes_by_what_it_runs(self):
+        self.machine(first={"scripts": True})
+        self.set(battery={"idle_watts": "4"})
+        d = self.dump()
+        # the module and its worker are one line under the module's name; the shell that tells nothing shows its folder
+        self.assertEqual(d["battery.top0"], f"mediasync|{6 * 500 / 690:.2f}")
+        self.assertEqual(d["battery.top1"], f"worker|{6 * 100 / 690:.2f}")
+        self.assertEqual(d["battery.top2"], f"bash · thing|{6 * 50 / 690:.2f}")
 
     def test_what_drains_the_battery(self):
         self.machine()
